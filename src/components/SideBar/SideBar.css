@@ -1,0 +1,115 @@
+:root {
+    --primary: #FF2F6D;
+    --secondary: #FF5B6B;
+    --accent: #FF8A5B;
+    --gold: #D9A441;
+    --sidebar: #241B2F;
+    --sidebar-light: #342545;
+    --text: #ffffff;
+    --muted: #d4c8d7;
+    --border: rgba(255, 255, 255, .08);
+}
+
+.sidebar {
+    width: 260px;
+    /* height: 100vh; */
+    background: linear-gradient(180deg, #241B2F, #2F203E, #342545);
+    color: white;
+    display: flex;
+    flex-direction: column;
+    transition: .3s;
+    box-shadow: 5px 0 18px rgba(0, 0, 0, .25);
+}
+
+.sidebar.collapsed {
+    width: 80px;
+}
+
+.sidebar-header {
+    display: flex;
+    padding: 20px;
+    border-bottom: 1px solid var(--border);
+}
+
+.logo-section {
+    display: flex;
+    align-items: center;
+    /* gap: 12px; */
+}
+
+.sidebar-logo {
+    width: 190px;
+    object-fit: contain;
+}
+
+.logo-section h3 {
+    margin: 0;
+    color: white;
+    font-size: 18px;
+}
+
+.logo-section small {
+    color: var(--muted);
+}
+
+.collapse-btn {
+    border: none;
+    background: none;
+    color: var(--accent);
+    cursor: pointer;
+    font-size: 22px;
+    transition: .3s;
+}
+
+.collapse-btn:hover {
+    color: var(--primary);
+    transform: rotate(90deg);
+}
+
+.sidebar-menu {
+    display: flex;
+    flex-direction: column;
+    padding: 20px 12px;
+}
+
+.sidebar-menu a {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 10px;
+    text-decoration: none;
+    color: var(--muted);
+    border-radius: 12px;
+    transition: .25s;
+}
+
+.sidebar-menu a svg {
+    font-size: 22px;
+}
+
+.sidebar-menu a:hover {
+    background: rgba(255, 255, 255, .08);
+    color: white;
+    transform: translateX(5px);
+}
+
+.sidebar-menu a.active {
+    background: linear-gradient(90deg, var(--primary), var(--accent));
+    color: white;
+    box-shadow: 0 10px 20px rgba(255, 47, 109, .35);
+}
+
+.sidebar-footer {
+    margin-top: auto;
+    text-align: center;
+    padding: 20px;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+    line-height: 1.8;
+    position: fixed;
+    bottom: 0;
+    /* right: 0; */
+    /* display: flex; */
+
+    
+}
