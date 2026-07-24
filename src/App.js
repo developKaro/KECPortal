@@ -4,7 +4,7 @@ import MainLayout from "./Layout/MainLayout";
 import CustomerPage from "./pages/Customer/CustomerPage";
 import EventList from "./pages/Event/EventList";
 import Dashboard from "./pages/Dashboard/Dashboard";
-import VendorPage from "./pages/Vendor/VendorPage";
+import VendorList from "./pages/Vendor/VendorList";
 import InvestorPage from "./pages/Invester/InvestorPage";
 import CustomerList from "./pages/Customer/CustomerList";
 import AddCustomer from "./pages/Customer/AddCustomer";
@@ -13,6 +13,9 @@ import EditCustomer from "./pages/Customer/EditCustomer";
 import AddEvent from "./pages/Event/AddEvent";
 import EventDetails from "./pages/Event/EventDetails";
 import EditEvent from "./pages/Event/EditEvent";
+import AddVendor from "./pages/Vendor/AddVendor";
+import EditVendor from "./pages/Vendor/EditVendor";
+import AddAssignVendor from "./pages/EventVendor/AssignVendor"
 
 function App() {
   return (
@@ -21,10 +24,16 @@ function App() {
         <Route path="/" element={<MainLayout />}>
           <Route index element={<Dashboard />} />
           <Route path="Event" element={<EventList />} />
-           <Route path="/AddEvent" element={<AddEvent />} />
+          <Route path="/AddEvent" element={<AddEvent />} />
           <Route path="/EditEvent/:id" element={<EditEvent />} />
           <Route path="/EventDetails/:id" element={<EventDetails />} />
-          <Route path="Vendor" element={<VendorPage />} />
+          <Route
+            path="/events/:eventId/vendors/add"
+            element={<AddAssignVendor />}
+          />
+          <Route path="Vendor" element={<VendorList />} />
+          <Route path="/AddVendor" element={<AddVendor />} />
+          <Route path="/EditVendor/:id" element={<EditVendor />} />
           <Route path="Customer" element={<CustomerList />} />
           <Route path="/AddCustomer" element={<AddCustomer />} />
           <Route path="/EditCustomer/:id" element={<EditCustomer />} />
