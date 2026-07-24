@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import {
@@ -18,6 +18,7 @@ import {
 } from "@mui/material";
 import { DataGrid } from "@mui/x-data-grid";
 
+import AddIcon from "@mui/icons-material/Add";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import DeleteIcon from "@mui/icons-material/Delete";
 import EditIcon from "@mui/icons-material/Edit";
@@ -26,35 +27,27 @@ import AccountBalanceWalletIcon from "@mui/icons-material/AccountBalanceWallet";
 import PaymentsIcon from "@mui/icons-material/Payments";
 import PersonAddAlt1Icon from "@mui/icons-material/PersonAddAlt1";
 import TrendingUpIcon from "@mui/icons-material/TrendingUp";
+import VisibilityIcon from "@mui/icons-material/Visibility";
 
 import CommonAlert from "../../components/CommonAlert/CommonAlert";
 import CommonButton from "../../components/CommonButton/CommonButton";
 import Loader from "../../components/Loader/Loader";
 import SummaryCard from "../../components/SummaryCard/SummaryCard";
+import PaymentFormDialog from "../../components/PaymentFormDialog/PaymentFormDialog";
 import { deleteEvent, getEventById } from "../../services/eventService";
 import {
     getEventVendors,
     removeVendorFromEvent
 } from "../../services/vendorService";
-
-const formatCurrency = (value) =>
-    `₹ ${Number(value || 0).toLocaleString("en-IN", {
-        maximumFractionDigits: 2
-    })}`;
-
-const formatDate = (value) => {
-    if (!value) return "-";
-
-    const date = new Date(`${value}T00:00:00`);
-
-    return Number.isNaN(date.getTime())
-        ? value
-        : date.toLocaleDateString("en-IN", {
-            day: "2-digit",
-            month: "short",
-            year: "numeric"
-        });
-};
+import {
+    getEventPayments,
+    createPayment,
+    updatePayment,
+    deletePayment,
+    getVendorsLookup
+} from "../../services/paymentService";
+import { generatePaymentCode } from "../../utils/paymentCode";
+import { formatCurrency, formatDate } from "../../utils/format";
 
 const formatTime = (value) => {
     if (!value) return "-";
@@ -91,7 +84,6 @@ const InfoItem = ({ label, value }) => (
         </Typography>
     </Box>
 );
-
 
 const EmptyTab = ({ title, message }) => (
     <Paper sx={{ p: 4, textAlign: "center", borderRadius: 3 }}>
@@ -131,6 +123,20 @@ const RelatedRecordsTab = ({ title, description, rows, columns }) => (
         />
     </Paper>
 );
+
+const emptyPayment = (eventId) => ({
+    payment_code: generatePaymentCode(),
+    event_id: eventId,
+    payment_type: "Income",
+    payment_category: "Advance",
+    payment_date: new Date().toISOString().split("T")[0],
+    amount: "",
+    payment_mode: "",
+    reference_number: "",
+    vendor_id: "",
+    remarks: ""
+});
+
 const EventDetails = () => {
     const { id } = useParams();
     const location = useLocation();
@@ -139,6 +145,8 @@ const EventDetails = () => {
     const [loading, setLoading] = useState(true);
     const [event, setEvent] = useState(null);
     const [eventVendors, setEventVendors] = useState([]);
+    const [payments, setPayments] = useState([]);
+    const [vendorsLookup, setVendorsLookup] = useState([]);
     const [tabValue, setTabValue] = useState(location.state?.activeTab || 0);
     const [alert, setAlert] = useState({
         open: Boolean(location.state?.successMessage),
@@ -146,18 +154,29 @@ const EventDetails = () => {
         message: location.state?.successMessage || ""
     });
 
+    // Payment dialog state
+    const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
+    const [paymentDialogMode, setPaymentDialogMode] = useState("add");
+    const [activePayment, setActivePayment] = useState(emptyPayment(id));
+    const [activePaymentId, setActivePaymentId] = useState(null);
+    const [submittingPayment, setSubmittingPayment] = useState(false);
+
     useEffect(() => {
         const loadEvent = async () => {
             try {
                 setLoading(true);
 
-                const [eventData, vendors] = await Promise.all([
+                const [eventData, vendors, eventPayments, vendorOptions] = await Promise.all([
                     getEventById(id),
-                    getEventVendors(id)
+                    getEventVendors(id),
+                    getEventPayments(id),
+                    getVendorsLookup()
                 ]);
 
                 setEvent(eventData);
                 setEventVendors(vendors || []);
+                setPayments(eventPayments || []);
+                setVendorsLookup(vendorOptions || []);
             } catch (error) {
                 setAlert({
                     open: true,
@@ -170,6 +189,20 @@ const EventDetails = () => {
         };
 
         loadEvent();
+    }, [id]);
+
+    // Reusable refetch, called after a payment is created/updated/deleted
+    const refreshPayments = useCallback(async () => {
+        try {
+            const eventPayments = await getEventPayments(id);
+            setPayments(eventPayments || []);
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message || "Unable to refresh payments."
+            });
+        }
     }, [id]);
 
     const handleRemoveVendor = async (assignmentId) => {
@@ -203,12 +236,139 @@ const EventDetails = () => {
             });
         }
     };
-        if (loading) {
+
+    // ---- Payment CRUD handlers ----
+
+    const openAddPaymentDialog = () => {
+        setPaymentDialogMode("add");
+        setActivePayment(emptyPayment(id));
+        setActivePaymentId(null);
+        setPaymentDialogOpen(true);
+    };
+
+    const openEditPaymentDialog = (row) => {
+        setPaymentDialogMode("edit");
+        setActivePayment({
+            payment_code: row.payment_code,
+            event_id: row.event_id,
+            payment_type: row.payment_type,
+            payment_category: row.payment_category,
+            payment_date: row.payment_date,
+            amount: row.amount,
+            payment_mode: row.payment_mode,
+            reference_number: row.reference_number || "",
+            vendor_id: row.vendor_id || "",
+            remarks: row.remarks || ""
+        });
+        setActivePaymentId(row.id);
+        setPaymentDialogOpen(true);
+    };
+
+    const openViewPaymentDialog = (row) => {
+        setPaymentDialogMode("view");
+        setActivePayment({
+            payment_code: row.payment_code,
+            event_id: row.event_id,
+            payment_type: row.payment_type,
+            payment_category: row.payment_category,
+            payment_date: row.payment_date,
+            amount: row.amount,
+            payment_mode: row.payment_mode,
+            reference_number: row.reference_number || "",
+            vendor_id: row.vendor_id || "",
+            remarks: row.remarks || ""
+        });
+        setActivePaymentId(row.id);
+        setPaymentDialogOpen(true);
+    };
+
+    const closePaymentDialog = () => {
+        if (submittingPayment) return;
+        setPaymentDialogOpen(false);
+    };
+
+    const handleSavePayment = async () => {
+        if (submittingPayment) return; // Prevent duplicate submissions
+
+        try {
+            setSubmittingPayment(true);
+
+            if (paymentDialogMode === "edit" && activePaymentId) {
+                await updatePayment(activePaymentId, activePayment);
+
+                setAlert({
+                    open: true,
+                    title: "Success",
+                    message: "Payment updated successfully."
+                });
+            } else {
+                await createPayment(activePayment);
+
+                setAlert({
+                    open: true,
+                    title: "Success",
+                    message: "Payment saved successfully."
+                });
+            }
+
+            setPaymentDialogOpen(false);
+            await refreshPayments();
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message || "Unable to save the payment."
+            });
+        } finally {
+            setSubmittingPayment(false);
+        }
+    };
+
+    const handleDeletePayment = async (row) => {
+        const confirmDelete = window.confirm(
+            `Delete payment ${row.payment_code || ""}?`
+        );
+
+        if (!confirmDelete) return;
+
+        try {
+            await deletePayment(row.id);
+
+            setAlert({
+                open: true,
+                title: "Success",
+                message: "Payment deleted successfully."
+            });
+
+            await refreshPayments();
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message || "Unable to delete the payment."
+            });
+        }
+    };
+
+    const paymentsSummary = useMemo(() => {
+        const totalIncome = payments
+            .filter((p) => p.payment_type === "Income")
+            .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+        const totalExpense = payments
+            .filter((p) => p.payment_type === "Expense")
+            .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+        const balanceDue = Number(event?.estimated_revenue || 0) - totalIncome;
+
+        return { totalIncome, totalExpense, balanceDue };
+    }, [payments, event]);
+
+    if (loading) {
         return <Loader />;
     }
 
-
-     if (!event) {
+    if (!event) {
         return (
             <Box sx={{ minHeight: "100vh", p: 3, bgcolor: "#FFF8F6" }}>
                 <EmptyTab
@@ -223,7 +383,7 @@ const EventDetails = () => {
         );
     }
 
-     const totalAgreed = eventVendors.reduce(
+    const totalAgreed = eventVendors.reduce(
         (sum, vendor) => sum + Number(vendor.agreed_amount || 0),
         0
     );
@@ -237,7 +397,7 @@ const EventDetails = () => {
         Number(event.actual_revenue || 0) - Number(event.actual_expense || 0)
     ));
 
-     const summaryMetrics = [
+    const summaryMetrics = [
         {
             label: "Revenue",
             value: formatCurrency(event.actual_revenue),
@@ -263,7 +423,8 @@ const EventDetails = () => {
             icon: <EventIcon />
         }
     ];
-     const vendorColumns = [
+
+    const vendorColumns = [
         {
             field: "vendor_name",
             headerName: "Vendor",
@@ -285,7 +446,7 @@ const EventDetails = () => {
             width: 135,
             valueFormatter: (value) => formatCurrency(value)
         },
-         {
+        {
             field: "advance_paid",
             headerName: "Paid",
             width: 130,
@@ -306,7 +467,7 @@ const EventDetails = () => {
             renderCell: (params) => (
                 <Chip
                     size="small"
-                      label={params.value || "Assigned"}
+                    label={params.value || "Assigned"}
                     color={getStatusColor(params.value)}
                 />
             )
@@ -326,12 +487,17 @@ const EventDetails = () => {
                         onClick={() => handleRemoveVendor(params.row.id)}
                     >
                         <DeleteIcon fontSize="small" />
-                         </IconButton>
+                    </IconButton>
                 </Tooltip>
             )
         }
     ];
- const paymentColumns = [
+
+    // Columns verified against the real `event_payments` schema.
+    // There is no `status` column on this table, so it has been
+    // replaced with real fields (payment_type, vendor) plus
+    // row-level Add/Edit/Delete actions.
+    const paymentColumns = [
         { field: "payment_code", headerName: "Payment code", width: 150 },
         {
             field: "payment_date",
@@ -340,10 +506,23 @@ const EventDetails = () => {
             valueFormatter: (value) => formatDate(value)
         },
         {
+            field: "payment_type",
+            headerName: "Type",
+            width: 110,
+            renderCell: (params) => (
+                <Chip
+                    size="small"
+                    label={params.value}
+                    color={params.value === "Income" ? "success" : "error"}
+                    variant="outlined"
+                />
+            )
+        },
+        {
             field: "payment_category",
             headerName: "Category",
             flex: 1,
-            minWidth: 150
+            minWidth: 140
         },
         { field: "payment_mode", headerName: "Mode", width: 140 },
         {
@@ -353,22 +532,58 @@ const EventDetails = () => {
             valueFormatter: (value) => formatCurrency(value)
         },
         {
-            field: "status",
-            headerName: "Status",
-            width: 130,
+            field: "reference_number",
+            headerName: "Reference",
+            width: 150,
+            valueGetter: (value) => value || "-"
+        },
+        {
+            field: "vendor",
+            headerName: "Vendor",
+            width: 150,
+            valueGetter: (value) => value?.vendor_name || "-"
+        },
+        {
+            field: "actions",
+            headerName: "Actions",
+            width: 140,
+            sortable: false,
+            filterable: false,
             renderCell: (params) => (
-                <Chip
-                    size="small"
-                    label={params.value || "Pending"}
-                    color={getStatusColor(params.value)}
-                />
+                <Stack direction="row" spacing={0.5}>
+                    <Tooltip title="View">
+                        <IconButton
+                            size="small"
+                            color="primary"
+                            onClick={() => openViewPaymentDialog(params.row)}
+                        >
+                            <VisibilityIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                    <Tooltip title="Edit">
+                        <IconButton
+                            size="small"
+                            color="warning"
+                            onClick={() => openEditPaymentDialog(params.row)}
+                        >
+                            <EditIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                    <Tooltip title="Delete">
+                        <IconButton
+                            size="small"
+                            color="error"
+                            onClick={() => handleDeletePayment(params.row)}
+                        >
+                            <DeleteIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                </Stack>
             )
         }
     ];
 
-
-
-     const investorColumns = [
+    const investorColumns = [
         {
             field: "investor_name",
             headerName: "Investor",
@@ -407,7 +622,8 @@ const EventDetails = () => {
             )
         }
     ];
-     const documentColumns = [
+
+    const documentColumns = [
         { field: "document_name", headerName: "Document name", flex: 1, minWidth: 190 },
         { field: "document_type", headerName: "Type", width: 180 },
         { field: "uploaded_by", headerName: "Uploaded by", width: 180 },
@@ -419,8 +635,7 @@ const EventDetails = () => {
         }
     ];
 
-
- const noteColumns = [
+    const noteColumns = [
         { field: "note", headerName: "Note", flex: 1, minWidth: 260 },
         { field: "created_by", headerName: "Created by", width: 180 },
         {
@@ -431,7 +646,8 @@ const EventDetails = () => {
                 value ? new Date(value).toLocaleString("en-IN") : "-"
         }
     ];
-        return (
+
+    return (
         <Box sx={{ minHeight: "100vh", p: { xs: 2, sm: 3 }, bgcolor: "#FFF8F6" }}>
             <Paper elevation={3} sx={{ p: 3, borderRadius: 3, mb: 3 }}>
                 <Stack
@@ -456,7 +672,7 @@ const EventDetails = () => {
                                     size="small"
                                     label={event.status || "Planning"}
                                     color={getStatusColor(event.status)}
-                                      />
+                                />
                                 <Chip size="small" label={event.event_type || "Event"} color="primary" />
                             </Stack>
                         </Box>
@@ -480,7 +696,7 @@ const EventDetails = () => {
                         >
                             Edit
                         </Button>
-                         <Button
+                        <Button
                             variant="contained"
                             color="error"
                             startIcon={<DeleteIcon />}
@@ -493,7 +709,8 @@ const EventDetails = () => {
                 </Stack>
 
                 <Divider sx={{ my: 3 }} />
-                         <Tabs
+
+                <Tabs
                     value={tabValue}
                     onChange={(_, value) => setTabValue(value)}
                     variant="scrollable"
@@ -508,15 +725,17 @@ const EventDetails = () => {
                 >
                     <Tab label="Overview" />
                     <Tab label={`Vendors (${eventVendors.length})`} />
-                    <Tab label="Payments" />
+                    <Tab label={`Payments (${payments.length})`} />
                     <Tab label="Investors" />
                     <Tab label="Documents" />
                     <Tab label="Notes" />
                 </Tabs>
             </Paper>
-            <Stack>        
-              {tabValue === 0 && (
-                <Stack spacing={3}><SummaryCard metrics={summaryMetrics} /><Box
+
+            {tabValue === 0 && (
+                <Stack spacing={3}>
+                    <SummaryCard metrics={summaryMetrics} />
+                    <Box
                         sx={{
                             display: "grid",
                             gridTemplateColumns: { xs: "1fr", lg: "1.4fr 1fr" },
@@ -559,7 +778,8 @@ const EventDetails = () => {
                             <LinearProgress
                                 variant="determinate"
                                 value={progress}
-                                sx={{ height: 10, borderRadius: 10 }} />
+                                sx={{ height: 10, borderRadius: 10 }}
+                            />
                             <Divider sx={{ my: 3 }} />
                             <Stack spacing={2}>
                                 <InfoItem label="Estimated budget" value={formatCurrency(event.estimated_budget)} />
@@ -567,31 +787,31 @@ const EventDetails = () => {
                                 <InfoItem label="Actual expense" value={formatCurrency(event.actual_expense)} />
                             </Stack>
                         </Paper>
-                    </Box><Paper sx={{ p: { xs: 2.5, sm: 3 }, borderRadius: 3 }}>
-                            <Typography variant="h6" fontWeight={700}>
-                                Venue details
-                            </Typography>
-                            <Divider sx={{ my: 2.5 }} />
-                            <Box
-                                sx={{
-                                    display: "grid",
-                                    gridTemplateColumns: { xs: "1fr", sm: "repeat(3, minmax(0, 1fr))" },
-                                    gap: 3
-                                }}
-                            >
-                                <InfoItem label="Venue" value={event.venue_name} />
-                                <InfoItem label="City" value={event.city} />
-                                <InfoItem label="State" value={event.state} />
-                                <Box sx={{ gridColumn: { xs: "auto", sm: "1 / -1" } }}>
-                                    <InfoItem label="Address" value={event.venue_address} />
-                                </Box>
+                    </Box>
+                    <Paper sx={{ p: { xs: 2.5, sm: 3 }, borderRadius: 3 }}>
+                        <Typography variant="h6" fontWeight={700}>
+                            Venue details
+                        </Typography>
+                        <Divider sx={{ my: 2.5 }} />
+                        <Box
+                            sx={{
+                                display: "grid",
+                                gridTemplateColumns: { xs: "1fr", sm: "repeat(3, minmax(0, 1fr))" },
+                                gap: 3
+                            }}
+                        >
+                            <InfoItem label="Venue" value={event.venue_name} />
+                            <InfoItem label="City" value={event.city} />
+                            <InfoItem label="State" value={event.state} />
+                            <Box sx={{ gridColumn: { xs: "auto", sm: "1 / -1" } }}>
+                                <InfoItem label="Address" value={event.venue_address} />
                             </Box>
-                        </Paper>
-                        </Stack>
-                
+                        </Box>
+                    </Paper>
+                </Stack>
             )}
 
-              {tabValue === 1 && (
+            {tabValue === 1 && (
                 <Stack spacing={3}>
                     <Box
                         sx={{
@@ -610,7 +830,7 @@ const EventDetails = () => {
                                 <Typography variant="h6" fontWeight={800} sx={{ mt: 0.75 }}>{value}</Typography>
                             </Paper>
                         ))}
-                        </Box>
+                    </Box>
 
                     <Paper sx={{ p: { xs: 2, sm: 3 }, borderRadius: 3 }}>
                         <Stack
@@ -634,7 +854,8 @@ const EventDetails = () => {
                                 Assign Vendor
                             </CommonButton>
                         </Stack>
-                                    <DataGrid
+
+                        <DataGrid
                             autoHeight
                             rows={eventVendors}
                             columns={vendorColumns}
@@ -654,14 +875,72 @@ const EventDetails = () => {
                     </Paper>
                 </Stack>
             )}
-             {tabValue === 2 && (
-                <RelatedRecordsTab
-                    title="Customer payments"
-                    description="Payments recorded against this event will appear here."
-                    rows={event.event_payments}
-                    columns={paymentColumns}
-                />
+
+            {tabValue === 2 && (
+                <Stack spacing={3}>
+                    <Box
+                        sx={{
+                            display: "grid",
+                            gridTemplateColumns: { xs: "1fr", sm: "repeat(3, minmax(0, 1fr))" },
+                            gap: 2
+                        }}
+                    >
+                        {[
+                            ["Total received", formatCurrency(paymentsSummary.totalIncome)],
+                            ["Total paid out", formatCurrency(paymentsSummary.totalExpense)],
+                            ["Balance due", formatCurrency(paymentsSummary.balanceDue)]
+                        ].map(([label, value]) => (
+                            <Paper key={label} variant="outlined" sx={{ p: 2.5, borderRadius: 3 }}>
+                                <Typography variant="body2" color="text.secondary">{label}</Typography>
+                                <Typography variant="h6" fontWeight={800} sx={{ mt: 0.75 }}>{value}</Typography>
+                            </Paper>
+                        ))}
+                    </Box>
+
+                    <Paper sx={{ p: { xs: 2, sm: 3 }, borderRadius: 3 }}>
+                        <Stack
+                            direction={{ xs: "column", sm: "row" }}
+                            justifyContent="space-between"
+                            alignItems={{ xs: "flex-start", sm: "center" }}
+                            spacing={2}
+                            sx={{ mb: 3 }}
+                        >
+                            <Box>
+                                <Typography variant="h6" fontWeight={700}>Event payments</Typography>
+                                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                                    Track advances, balances, and refunds recorded for this event.
+                                </Typography>
+                            </Box>
+                            <CommonButton
+                                startIcon={<AddIcon />}
+                                onClick={openAddPaymentDialog}
+                                sx={{ minWidth: 160, ml: "auto", alignSelf: { xs: "flex-end", sm: "center" } }}
+                            >
+                                Add Payment
+                            </CommonButton>
+                        </Stack>
+
+                        <DataGrid
+                            autoHeight
+                            rows={payments}
+                            columns={paymentColumns}
+                            getRowId={(row) => row.id}
+                            disableRowSelectionOnClick
+                            pageSizeOptions={[10, 25, 50]}
+                            initialState={{
+                                pagination: {
+                                    paginationModel: { pageSize: 10 }
+                                }
+                            }}
+                            sx={{
+                                borderRadius: 2,
+                                "& .MuiDataGrid-columnHeaders": { bgcolor: "#FFF8F6" }
+                            }}
+                        />
+                    </Paper>
+                </Stack>
             )}
+
             {tabValue === 3 && (
                 <RelatedRecordsTab
                     title="Event investors"
@@ -686,8 +965,21 @@ const EventDetails = () => {
                     columns={noteColumns}
                 />
             )}
-            </Stack>
-             <CommonAlert
+
+            <PaymentFormDialog
+                open={paymentDialogOpen}
+                mode={paymentDialogMode}
+                payment={activePayment}
+                vendors={vendorsLookup}
+                eventName={event.event_name}
+                customerName={event.customer?.display_name}
+                submitting={submittingPayment}
+                onChange={setActivePayment}
+                onClose={closePaymentDialog}
+                onSave={handleSavePayment}
+            />
+
+            <CommonAlert
                 open={alert.open}
                 title={alert.title}
                 message={alert.message}
