@@ -98,7 +98,7 @@ export const createInvestor = async (investor, initialInvestment) => {
                 investment_date: initialInvestment.investment_date || new Date().toISOString().split("T")[0],
                 amount,
                 investment_type: initialInvestment.investment_type || "Cash",
-                status: "Active",
+                status: "Pending",
                 remarks: "Initial Investment"
             }]);
 
@@ -297,7 +297,7 @@ export const assignInvestorToEvent = async ({
             investment_amount: amount,
             interest_rate: Number(interest_rate || 0),
             repayment_due_date: repayment_due_date || null,
-            settlement_status: "Active",
+            settlement_status: "Pending",
             repaid_amount: 0,
             remarks: remarks || null
         }])
@@ -537,7 +537,7 @@ export const withdrawPrincipal = async (investor_id, { amount, withdrawal_type, 
         .from("investor_payments")
         .insert([{
             investor_id,
-            payment_type: "Principal Withdrawal",
+            payment_type: "Withdrawal",
             amount: withdrawAmount,
             payment_date: new Date().toISOString().split("T")[0],
             status: "Completed",
@@ -578,7 +578,7 @@ export const withdrawInterest = async (investor_id, { amount, reference_number, 
         .from("investor_payments")
         .insert([{
             investor_id,
-            payment_type: "Interest Payment",
+            payment_type: "Interest",
             amount: withdrawAmount,
             payment_date: new Date().toISOString().split("T")[0],
             reference_number: reference_number || null,
