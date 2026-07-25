@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import AddCustomer from "./AddCustomer";
 import {
   getCustomerById,
@@ -11,8 +11,6 @@ import Loader from "../../components/Loader/Loader";
 
 const EditCustomer = () => {
   const { id } = useParams();
-
-  const navigate = useNavigate();
 
   const [customer, setCustomer] = useState(null);
 
@@ -33,17 +31,7 @@ const EditCustomer = () => {
     }
   };
 
-  const handleSave = async (updatedCustomer) => {
-    try {
-      await updateCustomer(id, updatedCustomer);
-
-      alert("Customer updated successfully.");
-
-      navigate("/Customer");
-    } catch (error) {
-      alert(error.message);
-    }
-  };
+  const handleSave = (updatedCustomer) => updateCustomer(id, updatedCustomer);
 
   if (loading) {
     return (

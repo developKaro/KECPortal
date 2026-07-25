@@ -20,7 +20,10 @@ import { DataGrid } from "@mui/x-data-grid";
 
 import AddIcon from "@mui/icons-material/Add";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
+import ArchiveIcon from "@mui/icons-material/Archive";
+import AutorenewIcon from "@mui/icons-material/Autorenew";
 import DeleteIcon from "@mui/icons-material/Delete";
+import DownloadIcon from "@mui/icons-material/Download";
 import EditIcon from "@mui/icons-material/Edit";
 import EventIcon from "@mui/icons-material/Event";
 import AccountBalanceWalletIcon from "@mui/icons-material/AccountBalanceWallet";
@@ -39,7 +42,15 @@ import PaymentFormDialog from "../../components/PaymentFormDialog/PaymentFormDia
 import AssignInvestorDialog from "../../components/AssignInvestorDialog/AssignInvestorDialog";
 import ReturnPrincipalDialog from "../../components/ReturnPrincipalDialog/ReturnPrincipalDialog";
 import RecordInterestDialog from "../../components/RecordInterestDialog/RecordInterestDialog";
-import { deleteEvent, getEventById } from "../../services/eventService";
+import EventStatusDialog from "../../components/EventStatusDialog/EventStatusDialog";
+import EventQuotations from "./EventQuotations";
+import EventOperationsWorkspace from "./EventOperationsWorkspace";
+import {
+    deleteEvent,
+    getEventById,
+    updateEventStatus
+} from "../../services/eventService";
+import { getEventWorkspace } from "../../services/eventWorkspaceService";
 import {
     getEventVendors,
     removeVendorFromEvent
@@ -62,6 +73,10 @@ import {
 } from "../../services/investorService";
 import { generatePaymentCode } from "../../utils/paymentCode";
 import { formatCurrency, formatDate } from "../../utils/format";
+import {
+    calculateEventPaymentSummary,
+    canEditEvent
+} from "../../utils/eventLifecycle";
 
 const formatTime = (value) => {
     if (!value) return "-";
@@ -110,34 +125,6 @@ const EmptyTab = ({ title, message }) => (
     </Paper>
 );
 
-const RelatedRecordsTab = ({ title, description, rows, columns }) => (
-    <Paper sx={{ p: { xs: 2, sm: 3 }, borderRadius: 3 }}>
-        <Typography variant="h6" fontWeight={700}>
-            {title}
-        </Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 3 }}>
-            {description}
-        </Typography>
-        <DataGrid
-            autoHeight
-            rows={rows || []}
-            columns={columns}
-            getRowId={(row) => row.id}
-            disableRowSelectionOnClick
-            pageSizeOptions={[10, 25, 50]}
-            initialState={{
-                pagination: {
-                    paginationModel: { pageSize: 10 }
-                }
-            }}
-            sx={{
-                borderRadius: 2,
-                "& .MuiDataGrid-columnHeaders": { bgcolor: "#FFF8F6" }
-            }}
-        />
-    </Paper>
-);
-
 const emptyPayment = (eventId) => ({
     payment_code: generatePaymentCode(),
     event_id: eventId,
@@ -151,6 +138,28 @@ const emptyPayment = (eventId) => ({
     remarks: ""
 });
 
+const emptyWorkspace = {
+    errors: {},
+    quotations: [],
+    tasks: [],
+    checklists: [],
+    milestones: [],
+    changes: [],
+    services: [],
+    documents: [],
+    notes: [],
+    staff: [],
+    managers: [],
+    feedback: [],
+    customers: [],
+    statusHistory: [],
+    budgets: [],
+    expenses: [],
+    customerOptions: [],
+    expenseCategories: [],
+    userOptions: []
+};
+
 const EventDetails = () => {
     const { id } = useParams();
     const location = useLocation();
@@ -163,6 +172,8 @@ const EventDetails = () => {
     const [vendorsLookup, setVendorsLookup] = useState([]);
     const [investorAssignments, setInvestorAssignments] = useState([]);
     const [investorsLookup, setInvestorsLookup] = useState([]);
+    const [workspace, setWorkspace] = useState(emptyWorkspace);
+    const [workspaceLoading, setWorkspaceLoading] = useState(false);
     const [tabValue, setTabValue] = useState(location.state?.activeTab || 0);
     const [alert, setAlert] = useState({
         open: Boolean(location.state?.successMessage),
@@ -184,46 +195,100 @@ const EventDetails = () => {
     const [returnPrincipalTarget, setReturnPrincipalTarget] = useState(null);
     const [recordInterestTarget, setRecordInterestTarget] = useState(null);
     const [submittingInvestor, setSubmittingInvestor] = useState(false);
+    const [statusDialogOpen, setStatusDialogOpen] = useState(false);
+    const [submittingStatus, setSubmittingStatus] = useState(false);
+
+    const refreshEvent = useCallback(async () => {
+        const eventData = await getEventById(id);
+        setEvent(eventData);
+        return eventData;
+    }, [id]);
+
+    const refreshWorkspace = useCallback(async () => {
+        try {
+            setWorkspaceLoading(true);
+            const nextWorkspace = await getEventWorkspace(id);
+            setWorkspace({ ...emptyWorkspace, ...nextWorkspace });
+            return nextWorkspace;
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message || "Unable to refresh the event workspace."
+            });
+            return null;
+        } finally {
+            setWorkspaceLoading(false);
+        }
+    }, [id]);
 
     useEffect(() => {
+        let active = true;
+
         const loadEvent = async () => {
             try {
                 setLoading(true);
+                const eventData = await getEventById(id);
+                if (!active) return;
+                setEvent(eventData);
 
-                const [eventData, vendors, eventPayments, vendorOptions, assignments, investorOptions] = await Promise.all([
-                    getEventById(id),
+                const results = await Promise.allSettled([
                     getEventVendors(id),
                     getEventPayments(id),
-                    getVendorsLookup(),
+                    getVendorsLookup(id),
                     getEventInvestorAssignments(id),
-                    getInvestorsLookup()
+                    getInvestorsLookup(),
+                    getEventWorkspace(id)
                 ]);
+                if (!active) return;
 
-                setEvent(eventData);
-                setEventVendors(vendors || []);
-                setPayments(eventPayments || []);
-                setVendorsLookup(vendorOptions || []);
-                setInvestorAssignments(assignments || []);
-                setInvestorsLookup(investorOptions || []);
+                const setters = [
+                    (value) => setEventVendors(value || []),
+                    (value) => setPayments(value || []),
+                    (value) => setVendorsLookup(value || []),
+                    (value) => setInvestorAssignments(value || []),
+                    (value) => setInvestorsLookup(value || []),
+                    (value) => setWorkspace({ ...emptyWorkspace, ...value })
+                ];
+                results.forEach((result, index) => {
+                    if (result.status === "fulfilled") setters[index](result.value);
+                });
+
+                const failedSections = results.filter((result) => result.status === "rejected");
+                if (failedSections.length) {
+                    setAlert({
+                        open: true,
+                        title: "Some sections could not load",
+                        message: failedSections.map((result) => result.reason?.message).filter(Boolean).join(" ") || "Refresh the event to try again."
+                    });
+                }
             } catch (error) {
+                if (!active) return;
                 setAlert({
                     open: true,
                     title: "Error",
                     message: error.message || "Unable to load the event details."
                 });
             } finally {
-                setLoading(false);
+                if (active) setLoading(false);
             }
         };
 
         loadEvent();
+        return () => {
+            active = false;
+        };
     }, [id]);
 
     // Reusable refetch, called after a payment is created/updated/deleted
     const refreshPayments = useCallback(async () => {
         try {
-            const eventPayments = await getEventPayments(id);
+            const [eventPayments, eventData] = await Promise.all([
+                getEventPayments(id),
+                getEventById(id)
+            ]);
             setPayments(eventPayments || []);
+            setEvent(eventData);
         } catch (error) {
             setAlert({
                 open: true,
@@ -270,7 +335,7 @@ const EventDetails = () => {
     };
 
     const handleDelete = async () => {
-        if (!window.confirm("Delete this event?")) return;
+        if (!window.confirm("Archive this event? Its history and financial records will be preserved.")) return;
 
         try {
             await deleteEvent(id);
@@ -279,9 +344,74 @@ const EventDetails = () => {
             setAlert({
                 open: true,
                 title: "Error",
-                message: error.message || "Unable to delete the event."
+                message: error.message || "Unable to archive the event."
             });
         }
+    };
+
+    const handleStatusUpdate = async (status, reason) => {
+        try {
+            setSubmittingStatus(true);
+            const updatedEvent = await updateEventStatus(id, status, reason);
+            setEvent(updatedEvent);
+            setStatusDialogOpen(false);
+            await refreshWorkspace();
+            setAlert({
+                open: true,
+                title: "Success",
+                message: `Event moved to ${status}.`
+            });
+        } finally {
+            setSubmittingStatus(false);
+        }
+    };
+
+    const handleExportSummary = () => {
+        const report = {
+            generated_at: new Date().toISOString(),
+            event: {
+                id: event.id,
+                code: event.event_code,
+                name: event.event_name,
+                type: event.event_type,
+                status: event.status,
+                date: event.event_date,
+                venue: event.venue_name,
+                expected_guests: event.expected_guests,
+                progress_percent: event.progress_percent
+            },
+            primary_customer: event.customer,
+            financial_summary: {
+                estimated_budget: event.estimated_budget,
+                estimated_revenue: event.estimated_revenue,
+                revenue_received: paymentsSummary.netReceived,
+                refunds: paymentsSummary.refundTotal,
+                total_expenses: paymentsSummary.totalExpense,
+                profit_loss: paymentsSummary.netReceived - paymentsSummary.operatingExpense,
+                customer_balance_due: paymentsSummary.balanceDue
+            },
+            quotations: workspace.quotations,
+            customer_payments: payments,
+            vendors: eventVendors,
+            investors: investorAssignments,
+            managers: workspace.managers,
+            staff: workspace.staff,
+            tasks: workspace.tasks,
+            checklists: workspace.checklists,
+            milestones: workspace.milestones,
+            change_requests: workspace.changes,
+            additional_services: workspace.services,
+            detailed_expenses: workspace.expenses,
+            feedback: workspace.feedback,
+            status_history: workspace.statusHistory
+        };
+        const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = `${event.event_code || "event"}-summary.json`;
+        anchor.click();
+        URL.revokeObjectURL(url);
     };
 
     // ---- Investor assignment handlers ----
@@ -452,22 +582,27 @@ const EventDetails = () => {
 
         try {
             setSubmittingPayment(true);
+            let result;
 
             if (paymentDialogMode === "edit" && activePaymentId) {
-                await updatePayment(activePaymentId, activePayment);
+                result = await updatePayment(activePaymentId, activePayment);
 
                 setAlert({
                     open: true,
                     title: "Success",
-                    message: "Payment updated successfully."
+                    message: result?.eventConfirmation?.changed
+                        ? "Payment updated and the event was automatically confirmed."
+                        : "Payment updated successfully."
                 });
             } else {
-                await createPayment(activePayment);
+                result = await createPayment(activePayment);
 
                 setAlert({
                     open: true,
                     title: "Success",
-                    message: "Payment saved successfully."
+                    message: result?.eventConfirmation?.changed
+                        ? "Payment saved and the event was automatically confirmed."
+                        : "Payment saved successfully."
                 });
             }
 
@@ -486,7 +621,7 @@ const EventDetails = () => {
 
     const handleDeletePayment = async (row) => {
         const confirmDelete = window.confirm(
-            `Delete payment ${row.payment_code || ""}?`
+            `Reverse payment ${row.payment_code || ""}? The original audit record will be preserved.`
         );
 
         if (!confirmDelete) return;
@@ -497,7 +632,7 @@ const EventDetails = () => {
             setAlert({
                 open: true,
                 title: "Success",
-                message: "Payment deleted successfully."
+                message: "Payment reversed successfully."
             });
 
             await refreshPayments();
@@ -505,24 +640,15 @@ const EventDetails = () => {
             setAlert({
                 open: true,
                 title: "Error",
-                message: error.message || "Unable to delete the payment."
+                message: error.message || "Unable to reverse the payment."
             });
         }
     };
 
-    const paymentsSummary = useMemo(() => {
-        const totalIncome = payments
-            .filter((p) => p.payment_type === "Income")
-            .reduce((sum, p) => sum + Number(p.amount || 0), 0);
-
-        const totalExpense = payments
-            .filter((p) => p.payment_type === "Expense")
-            .reduce((sum, p) => sum + Number(p.amount || 0), 0);
-
-        const balanceDue = Number(event?.estimated_revenue || 0) - totalIncome;
-
-        return { totalIncome, totalExpense, balanceDue };
-    }, [payments, event]);
+    const paymentsSummary = useMemo(
+        () => calculateEventPaymentSummary(payments, event?.estimated_revenue),
+        [payments, event?.estimated_revenue]
+    );
 
     if (loading) {
         return <Loader />;
@@ -547,26 +673,27 @@ const EventDetails = () => {
         (sum, vendor) => sum + Number(vendor.agreed_amount || 0),
         0
     );
-    const totalPaid = eventVendors.reduce(
-        (sum, vendor) => sum + Number(vendor.advance_paid || 0),
-        0
-    );
+    const vendorPaidById = payments.reduce((totals, payment) => {
+        if (!payment.vendor_id) return totals;
+        const direction = payment.payment_type === "Expense" ? 1 : -1;
+        totals[payment.vendor_id] = (totals[payment.vendor_id] || 0) + (direction * Number(payment.amount || 0));
+        return totals;
+    }, {});
+    const totalPaid = Object.values(vendorPaidById).reduce((sum, amount) => sum + amount, 0);
     const totalPending = Math.max(totalAgreed - totalPaid, 0);
     const progress = Math.min(Math.max(Number(event.progress_percent || 0), 0), 100);
-    const profit = Number(event.profit_loss ?? (
-        Number(event.actual_revenue || 0) - Number(event.actual_expense || 0)
-    ));
+    const profit = paymentsSummary.netReceived - paymentsSummary.operatingExpense;
 
     const summaryMetrics = [
         {
             label: "Revenue",
-            value: formatCurrency(event.actual_revenue),
+            value: formatCurrency(paymentsSummary.netReceived),
             color: "green",
             icon: <TrendingUpIcon />
         },
         {
             label: "Expense",
-            value: formatCurrency(event.actual_expense),
+            value: formatCurrency(paymentsSummary.totalExpense),
             color: "red",
             icon: <PaymentsIcon />
         },
@@ -610,6 +737,7 @@ const EventDetails = () => {
             field: "advance_paid",
             headerName: "Paid",
             width: 130,
+            valueGetter: (_, row) => vendorPaidById[row.vendor_id] || 0,
             valueFormatter: (value) => formatCurrency(value)
         },
         {
@@ -617,7 +745,7 @@ const EventDetails = () => {
             headerName: "Pending",
             width: 135,
             valueGetter: (_, row) =>
-                Math.max(Number(row.agreed_amount || 0) - Number(row.advance_paid || 0), 0),
+                Math.max(Number(row.final_amount || row.agreed_amount || 0) - Number(vendorPaidById[row.vendor_id] || 0), 0),
             valueFormatter: (value) => formatCurrency(value)
         },
         {
@@ -848,30 +976,6 @@ const EventDetails = () => {
         }
     ];
 
-    const documentColumns = [
-        { field: "document_name", headerName: "Document name", flex: 1, minWidth: 190 },
-        { field: "document_type", headerName: "Type", width: 180 },
-        { field: "uploaded_by", headerName: "Uploaded by", width: 180 },
-        {
-            field: "created_at",
-            headerName: "Uploaded on",
-            width: 160,
-            valueFormatter: (value) => formatDate(value?.split("T")[0])
-        }
-    ];
-
-    const noteColumns = [
-        { field: "note", headerName: "Note", flex: 1, minWidth: 260 },
-        { field: "created_by", headerName: "Created by", width: 180 },
-        {
-            field: "created_at",
-            headerName: "Created on",
-            width: 185,
-            valueFormatter: (value) =>
-                value ? new Date(value).toLocaleString("en-IN") : "-"
-        }
-    ];
-
     return (
         <Box sx={{ minHeight: "100vh", p: { xs: 2, sm: 3 }, bgcolor: "#FFF8F6" }}>
             <Paper elevation={3} sx={{ p: 3, borderRadius: 3, mb: 3 }}>
@@ -912,23 +1016,46 @@ const EventDetails = () => {
                         >
                             Back
                         </Button>
+                        <Tooltip title={canEditEvent(event.status) ? "Edit event" : "Only Draft and Planning events can be edited"}>
+                            <span>
+                                <Button
+                                    variant="contained"
+                                    color="warning"
+                                    startIcon={<EditIcon />}
+                                    onClick={() => navigate(`/EditEvent/${event.id}`)}
+                                    disabled={!canEditEvent(event.status)}
+                                    sx={{ minWidth: { xs: "100%", sm: 140 } }}
+                                >
+                                    Edit
+                                </Button>
+                            </span>
+                        </Tooltip>
+                        {event.status !== "Closed" && (
+                            <Button
+                                variant="outlined"
+                                startIcon={<AutorenewIcon />}
+                                onClick={() => setStatusDialogOpen(true)}
+                                sx={{ minWidth: { xs: "100%", sm: 150 } }}
+                            >
+                                Update Status
+                            </Button>
+                        )}
                         <Button
-                            variant="contained"
-                            color="warning"
-                            startIcon={<EditIcon />}
-                            onClick={() => navigate(`/EditEvent/${event.id}`)}
-                            sx={{ minWidth: { xs: "100%", sm: 140 } }}
+                            variant="outlined"
+                            startIcon={<DownloadIcon />}
+                            onClick={handleExportSummary}
+                            sx={{ minWidth: { xs: "100%", sm: 150 } }}
                         >
-                            Edit
+                            Export Summary
                         </Button>
                         <Button
                             variant="contained"
                             color="error"
-                            startIcon={<DeleteIcon />}
+                            startIcon={<ArchiveIcon />}
                             onClick={handleDelete}
                             sx={{ minWidth: { xs: "100%", sm: 140 } }}
                         >
-                            Delete
+                            Archive
                         </Button>
                     </Stack>
                 </Stack>
@@ -951,9 +1078,13 @@ const EventDetails = () => {
                     <Tab label="Overview" />
                     <Tab label={`Vendors (${eventVendors.length})`} />
                     <Tab label={`Payments (${payments.length})`} />
-                    <Tab label="Investors" />
-                    <Tab label="Documents" />
-                    <Tab label="Notes" />
+                    <Tab label={`Investors (${investorAssignments.length})`} />
+                    <Tab label={`Quotations (${workspace.quotations.length})`} />
+                    <Tab label="Planning" />
+                    <Tab label={`Changes (${workspace.changes.length})`} />
+                    <Tab label="Team & Customers" />
+                    <Tab label={`Documents (${workspace.documents.length})`} />
+                    <Tab label={`Notes (${workspace.notes.length})`} />
                 </Tabs>
             </Paper>
 
@@ -1009,7 +1140,7 @@ const EventDetails = () => {
                             <Stack spacing={2}>
                                 <InfoItem label="Estimated budget" value={formatCurrency(event.estimated_budget)} />
                                 <InfoItem label="Estimated revenue" value={formatCurrency(event.estimated_revenue)} />
-                                <InfoItem label="Actual expense" value={formatCurrency(event.actual_expense)} />
+                                <InfoItem label="Actual expense" value={formatCurrency(paymentsSummary.totalExpense)} />
                             </Stack>
                         </Paper>
                     </Box>
@@ -1106,12 +1237,13 @@ const EventDetails = () => {
                     <Box
                         sx={{
                             display: "grid",
-                            gridTemplateColumns: { xs: "1fr", sm: "repeat(3, minmax(0, 1fr))" },
+                            gridTemplateColumns: { xs: "1fr", sm: "repeat(2, minmax(0, 1fr))", lg: "repeat(4, minmax(0, 1fr))" },
                             gap: 2
                         }}
                     >
                         {[
-                            ["Total received", formatCurrency(paymentsSummary.totalIncome)],
+                            ["Net received", formatCurrency(paymentsSummary.netReceived)],
+                            ["Refunded", formatCurrency(paymentsSummary.refundTotal)],
                             ["Total paid out", formatCurrency(paymentsSummary.totalExpense)],
                             ["Balance due", formatCurrency(paymentsSummary.balanceDue)]
                         ].map(([label, value]) => (
@@ -1224,21 +1356,67 @@ const EventDetails = () => {
                 </Stack>
             )}
             {tabValue === 4 && (
-                <RelatedRecordsTab
-                    title="Event documents"
-                    description="Contracts, briefs, and other event documents will appear here."
-                    rows={event.event_documents}
-                    columns={documentColumns}
+                <EventQuotations
+                    event={event}
+                    quotations={workspace.quotations}
+                    error={workspace.errors.quotations}
+                    onRefresh={refreshWorkspace}
+                    onEventRefresh={refreshEvent}
+                    onNotify={(title, message) => setAlert({ open: true, title, message })}
                 />
             )}
             {tabValue === 5 && (
-                <RelatedRecordsTab
-                    title="Event notes"
-                    description="Notes recorded for this event will appear here."
-                    rows={event.event_notes}
-                    columns={noteColumns}
+                <EventOperationsWorkspace
+                    view="planning"
+                    event={event}
+                    workspace={workspace}
+                    vendorOptions={vendorsLookup}
+                    onRefresh={refreshWorkspace}
+                    onNotify={(title, message) => setAlert({ open: true, title, message })}
                 />
             )}
+            {tabValue === 6 && (
+                <EventOperationsWorkspace
+                    view="changes"
+                    event={event}
+                    workspace={workspace}
+                    vendorOptions={vendorsLookup}
+                    onRefresh={refreshWorkspace}
+                    onNotify={(title, message) => setAlert({ open: true, title, message })}
+                />
+            )}
+            {tabValue === 7 && (
+                <EventOperationsWorkspace
+                    view="team"
+                    event={event}
+                    workspace={workspace}
+                    vendorOptions={vendorsLookup}
+                    onRefresh={refreshWorkspace}
+                    onNotify={(title, message) => setAlert({ open: true, title, message })}
+                />
+            )}
+            {tabValue === 8 && (
+                <EventOperationsWorkspace
+                    view="documents"
+                    event={event}
+                    workspace={workspace}
+                    vendorOptions={vendorsLookup}
+                    onRefresh={refreshWorkspace}
+                    onNotify={(title, message) => setAlert({ open: true, title, message })}
+                />
+            )}
+            {tabValue === 9 && (
+                <EventOperationsWorkspace
+                    view="notes"
+                    event={event}
+                    workspace={workspace}
+                    vendorOptions={vendorsLookup}
+                    onRefresh={refreshWorkspace}
+                    onNotify={(title, message) => setAlert({ open: true, title, message })}
+                />
+            )}
+
+            {workspaceLoading && <LinearProgress sx={{ mt: 2, borderRadius: 2 }} />}
 
             <PaymentFormDialog
                 open={paymentDialogOpen}
@@ -1277,6 +1455,14 @@ const EventDetails = () => {
                 submitting={submittingInvestor}
                 onClose={() => (submittingInvestor ? null : setRecordInterestTarget(null))}
                 onSave={handleRecordInterest}
+            />
+
+            <EventStatusDialog
+                open={statusDialogOpen}
+                currentStatus={event.status}
+                submitting={submittingStatus}
+                onClose={() => (submittingStatus ? null : setStatusDialogOpen(false))}
+                onSave={handleStatusUpdate}
             />
 
             <CommonAlert

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import CommonAlert from "../../components/CommonAlert/CommonAlert";
 import {
 	Box,
@@ -20,8 +20,6 @@ import {
 	createEvent,
 	getCustomersLookup
 } from "../../services/eventService";
-import { generateEventCode } from "../../utils/eventCode";
-import EditEvent from "./EditEvent";
 
 const defaultEvent = {
 
@@ -44,8 +42,8 @@ const defaultEvent = {
 	actual_revenue: 0,
 	profit_loss: 0,
 	progress_percent: 0,
-	status: "Planning"
-	//notes: ""
+	status: "Draft",
+	notes: ""
 };
 
 const AddEvent = ({
@@ -55,6 +53,7 @@ const AddEvent = ({
 }) => {
 
 	const navigate = useNavigate();
+	const location = useLocation();
 	const [loading, setLoading] = useState(false);
 	const [customers, setCustomers] = useState([]);
 	const [event, setEvent] = useState(eventData || defaultEvent);
@@ -66,8 +65,16 @@ const AddEvent = ({
 	});
 	useEffect(() => {
 		loadCustomers();
-
 	}, []);
+
+	useEffect(() => {
+		if (!editMode && location.state?.customerId) {
+			setEvent((previous) => ({
+				...previous,
+				primary_customer_id: location.state.customerId
+			}));
+		}
+	}, [editMode, location.state]);
 
 	useEffect(() => {
 		if (eventData) {
@@ -150,6 +157,8 @@ const AddEvent = ({
 	};
 
 	const handleSave = async () => {
+		if (!validateForm()) return;
+
 		try {
 			setLoading(true);
 			if (editMode) {
@@ -219,7 +228,7 @@ const AddEvent = ({
 						<TextField
 							fullWidth
 							label="Event Code"
-							value={event.event_code}
+							value={event.event_code || "Auto-generated"}
 							InputProps={{
 								readOnly: editMode
 							}}
@@ -240,8 +249,8 @@ const AddEvent = ({
 					</Grid>
 
 					<Grid item xs={12} md={4}>
-						<TextField
-							select
+							<TextField
+								select
 							fullWidth
 							required
 							label="Event Type"
@@ -251,11 +260,13 @@ const AddEvent = ({
 							error={!!errors.event_type}
 							helperText={errors.event_type}
 						>
-							<MenuItem value="Wedding">Wedding</MenuItem>
+								<MenuItem disabled value="Social Events">Social Events</MenuItem>
+								<MenuItem value="Wedding">Wedding</MenuItem>
 							<MenuItem value="Reception">Reception</MenuItem>
 							<MenuItem value="Birthday">Birthday</MenuItem>
 							<MenuItem value="Engagement">Engagement</MenuItem>
-							<MenuItem value="Corporate">Corporate</MenuItem>
+								<MenuItem disabled value="Corporate Events">Corporate Events</MenuItem>
+								<MenuItem value="Corporate">Corporate</MenuItem>
 							<MenuItem value="Baby Shower">Baby Shower</MenuItem>
 							<MenuItem value="House Warming">House Warming</MenuItem>
 							<MenuItem value="Other">Other</MenuItem>
@@ -454,9 +465,9 @@ const AddEvent = ({
 							fullWidth
 							type="number"
 							label="Actual Expense"
-							name="actual_expense"
-							value={event.actual_expense}
-							onChange={handleChange}
+							value={event.actual_expense || 0}
+							InputProps={{ readOnly: true }}
+							helperText="Calculated from event payments"
 						/>
 					</Grid>
 
@@ -465,9 +476,9 @@ const AddEvent = ({
 							fullWidth
 							type="number"
 							label="Actual Revenue"
-							name="actual_revenue"
-							value={event.actual_revenue}
-							onChange={handleChange}
+							value={event.actual_revenue || 0}
+							InputProps={{ readOnly: true }}
+							helperText="Calculated from event payments"
 						/>
 					</Grid>
 
@@ -489,16 +500,14 @@ const AddEvent = ({
 							fullWidth
 							label="Status"
 							name="status"
-							value={event.status}
+							value={event.status || "Draft"}
 							onChange={handleChange}
+							disabled={!editMode}
 							error={!!errors.status}
-							helperText={errors.status}
+							helperText={errors.status || (!editMode ? "All new events start in Draft." : "")}
 						>
+							<MenuItem value="Draft">Draft</MenuItem>
 							<MenuItem value="Planning">Planning</MenuItem>
-							<MenuItem value="Confirmed">Confirmed</MenuItem>
-							<MenuItem value="In Progress">In Progress</MenuItem>
-							<MenuItem value="Completed">Completed</MenuItem>
-							<MenuItem value="Cancelled">Cancelled</MenuItem>
 						</TextField>
 					</Grid>
 					<Grid item xs={12} md={4}>

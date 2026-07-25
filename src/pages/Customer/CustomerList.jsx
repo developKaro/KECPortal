@@ -23,9 +23,9 @@ import AddIcon from "@mui/icons-material/Add";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import EditIcon from "@mui/icons-material/Edit";
-import DeleteIcon from "@mui/icons-material/Delete";
+import ArchiveIcon from "@mui/icons-material/Archive";
 
-import { getCustomers, deleteCustomer } from "../../services/customerService";
+import { getCustomers, archiveCustomer } from "../../services/customerService";
 
 const CustomerList = () => {
   const navigate = useNavigate();
@@ -55,17 +55,17 @@ const CustomerList = () => {
     loadCustomers();
   }, []);
 
-  const handleDelete = async (id) => {
+  const handleArchive = async (id) => {
 
-    const confirmDelete = window.confirm(
-      "Are you sure you want to delete this customer?"
+    const confirmArchive = window.confirm(
+      "Archive this customer? Their events, payments, and history will be retained."
     );
 
-    if (!confirmDelete) return;
+    if (!confirmArchive) return;
 
     try {
 
-      await deleteCustomer(id);
+      await archiveCustomer(id);
 
       loadCustomers();
 
@@ -173,14 +173,14 @@ const CustomerList = () => {
               <EditIcon />
             </IconButton>
           </Tooltip>
-          <Tooltip title="Delete">
+          <Tooltip title="Archive">
             <IconButton
               color="error"
               onClick={() =>
-                handleDelete(params.row.id)
+                handleArchive(params.row.id)
               }
             >
-              <DeleteIcon />
+              <ArchiveIcon />
             </IconButton>
           </Tooltip>
         </>

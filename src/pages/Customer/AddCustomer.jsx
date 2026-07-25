@@ -1,10 +1,5 @@
-import {
-	useState,
-	useEffect
-} from "react";
-import {
-	useNavigate
-} from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
 	Box,
 	Paper,
@@ -14,19 +9,20 @@ import {
 	TextField,
 	MenuItem,
 	Button,
-	Stack,
-	CircularProgress
+	Stack
 } from "@mui/material";
 import SaveIcon from "@mui/icons-material/Save";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import {
-	createCustomer
+	createCustomer,
+	getCustomerFormLookups
 } from "../../services/customerService";
-import {
-	generateCustomerCode
-} from "../../utils/customerCode";
 import Loader from "../../components/Loader/Loader";
 import CommonAlert from "../../components/CommonAlert/CommonAlert";
+import {
+	hasCustomerFormErrors,
+	validateCustomerForm
+} from "./customerFormValidation";
 
 const defaultCustomer = {
 	//customer_code: generateCustomerCode(),
@@ -50,6 +46,10 @@ const defaultCustomer = {
 	country: "India",
 	customer_status: "Active",
 	lead_stage: "Enquiry Received",
+	source_id: "",
+	referred_by_customer_id: "",
+	preferred_contact_method: "Phone",
+	communication_language: "English",
 	notes: ""
 };
 const AddCustomer = ({
@@ -59,23 +59,55 @@ const AddCustomer = ({
 }) => {
 	const navigate = useNavigate();
 	const [loading, setLoading] = useState(false);
+	const [lookupLoading, setLookupLoading] = useState(false);
+	const [errors, setErrors] = useState({});
+	const [sources, setSources] = useState([]);
+	const [referrers, setReferrers] = useState([]);
+	const [savedCustomerId, setSavedCustomerId] = useState(null);
 	const [alert, setAlert] = useState({
 		open: false,
 		title: "",
 		message: ""
 	});
 	const [customer, setCustomer] = useState(
-		customerData || defaultCustomer
+		customerData ? { ...defaultCustomer, ...customerData } : defaultCustomer
 	);
+
 	useEffect(() => {
-
 		if (customerData) {
-
-			setCustomer(customerData);
-
+			setCustomer({ ...defaultCustomer, ...customerData });
 		}
-
 	}, [customerData]);
+
+	useEffect(() => {
+		const loadLookups = async () => {
+			try {
+				setLookupLoading(true);
+				const data = await getCustomerFormLookups(customerData?.id || null);
+				setSources(data.sources || []);
+				setReferrers(data.customers || []);
+
+				if (data.warnings?.length) {
+					setAlert({
+						open: true,
+						title: "Lookup Warning",
+						message: data.warnings.join(" ")
+					});
+				}
+			} catch (error) {
+				setAlert({
+					open: true,
+					title: "Error",
+					message: error.message || "Unable to load customer sources and referrals."
+				});
+			} finally {
+				setLookupLoading(false);
+			}
+		};
+
+		loadLookups();
+	}, [customerData?.id]);
+
 	const handleChange = (event) => {
 		const {
 			name,
@@ -92,40 +124,52 @@ const AddCustomer = ({
 			updatedCustomer.display_name = `${updatedCustomer.first_name || ""} ${updatedCustomer.last_name || ""}`.trim();
 		}
 		setCustomer(updatedCustomer);
+		setErrors((previous) => ({
+			...previous,
+			[name]: ""
+		}));
 	};
+
 	const handleSave = async () => {
+		const validationErrors = validateCustomerForm(customer);
+
+		setErrors(validationErrors);
+
+		if (hasCustomerFormErrors(validationErrors)) return;
 
 		try {
-
 			setLoading(true);
 
 			if (editMode) {
-
-				await onSave(customer);
-
+				const result = await onSave(customer);
+				setSavedCustomerId(result?.customer?.id || customer.id);
+				setAlert({
+					open: true,
+					title: result?.referralWarning ? "Saved with Warning" : "Success",
+					message: result?.referralWarning
+						? `Customer updated, but the referral ledger could not be synchronized: ${result.referralWarning}`
+						: "Customer updated successfully."
+				});
 			} else {
-
-				await createCustomer(customer);
-
-				//alert("Customer created successfully.");
-
-				navigate("/Customer");
-
+				const result = await createCustomer(customer);
+				setSavedCustomerId(result.customer.id);
+				setAlert({
+					open: true,
+					title: result.referralWarning ? "Saved with Warning" : "Success",
+					message: result.referralWarning
+						? `Customer created, but the referral ledger could not be synchronized: ${result.referralWarning}`
+						: "Customer created successfully."
+				});
 			}
-
-		}
-		catch (error) {
-
-			//alert(error.message);
-			
-
-		}
-		finally {
-
+		} catch (error) {
+			setAlert({
+				open: true,
+				title: "Unable to Save Customer",
+				message: error.message || "Please check the customer details and try again."
+			});
+		} finally {
 			setLoading(false);
-
 		}
-
 	};
 	return (<Box
 		sx={{
@@ -201,8 +245,11 @@ const AddCustomer = ({
 						fullWidth
 						label="First Name"
 						name="first_name"
-						value={customer.first_name}
-						onChange={handleChange}
+							value={customer.first_name}
+							onChange={handleChange}
+							error={!!errors.first_name}
+							helperText={errors.first_name}
+							required
 					/>
 
 				</Grid>
@@ -239,8 +286,11 @@ const AddCustomer = ({
 						fullWidth
 						label="Company Name"
 						name="company_name"
-						value={customer.company_name}
-						onChange={handleChange}
+							value={customer.company_name}
+							onChange={handleChange}
+							error={!!errors.company_name}
+							helperText={errors.company_name}
+							required={customer.customer_type === "Corporate"}
 					/>
 
 				</Grid>
@@ -264,8 +314,11 @@ const AddCustomer = ({
 						fullWidth
 						label="Phone Number"
 						name="phone"
-						value={customer.phone}
-						onChange={handleChange}
+							value={customer.phone}
+							onChange={handleChange}
+							error={!!errors.phone}
+							helperText={errors.phone}
+							required
 					/>
 				</Grid>
 
@@ -285,8 +338,10 @@ const AddCustomer = ({
 						label="Email Address"
 						name="email"
 						type="email"
-						value={customer.email}
-						onChange={handleChange}
+							value={customer.email}
+							onChange={handleChange}
+							error={!!errors.email}
+							helperText={errors.email}
 					/>
 				</Grid>
 
@@ -410,7 +465,7 @@ const AddCustomer = ({
 						type="date"
 						label="Date of Birth"
 						name="date_of_birth"
-						value={customer.date_of_birth}
+							value={customer.date_of_birth || ""}
 						onChange={handleChange}
 						slotProps={{
 							inputLabel: {
@@ -426,7 +481,7 @@ const AddCustomer = ({
 						type="date"
 						label="Anniversary"
 						name="anniversary_date"
-						value={customer.anniversary_date}
+							value={customer.anniversary_date || ""}
 						onChange={handleChange}
 						slotProps={{
 							inputLabel: {
@@ -436,7 +491,7 @@ const AddCustomer = ({
 					/>
 				</Grid>
 
-				<Grid item xs={12} md={6}>
+					<Grid item xs={12} md={6}>
 					<TextField
 						select
 						fullWidth
@@ -449,7 +504,72 @@ const AddCustomer = ({
 						<MenuItem value="Inactive">Inactive</MenuItem>
 						<MenuItem value="Blocked">Blocked</MenuItem>
 					</TextField>
-				</Grid>
+					</Grid>
+
+					<Grid item xs={12} md={6}>
+						<TextField
+							select
+							fullWidth
+							label="Customer Source"
+							name="source_id"
+							value={customer.source_id || ""}
+							onChange={handleChange}
+							disabled={lookupLoading}
+						>
+							<MenuItem value="">Not specified</MenuItem>
+							{sources.map((source) => (
+								<MenuItem key={source.id} value={source.id}>
+									{source.source_name} · {source.source_type}
+								</MenuItem>
+							))}
+						</TextField>
+					</Grid>
+
+					<Grid item xs={12} md={6}>
+						<TextField
+							select
+							fullWidth
+							label="Referred By"
+							name="referred_by_customer_id"
+							value={customer.referred_by_customer_id || ""}
+							onChange={handleChange}
+							disabled={lookupLoading}
+							error={!!errors.referred_by_customer_id}
+							helperText={errors.referred_by_customer_id}
+						>
+							<MenuItem value="">No customer referral</MenuItem>
+							{referrers.map((referrer) => (
+								<MenuItem key={referrer.id} value={referrer.id}>
+									{referrer.display_name} ({referrer.customer_code})
+								</MenuItem>
+							))}
+						</TextField>
+					</Grid>
+
+					<Grid item xs={12} md={6}>
+						<TextField
+							select
+							fullWidth
+							label="Preferred Contact Method"
+							name="preferred_contact_method"
+							value={customer.preferred_contact_method || "Phone"}
+							onChange={handleChange}
+						>
+							<MenuItem value="Phone">Phone</MenuItem>
+							<MenuItem value="Email">Email</MenuItem>
+							<MenuItem value="WhatsApp">WhatsApp</MenuItem>
+						</TextField>
+					</Grid>
+
+					<Grid item xs={12} md={6}>
+						<TextField
+							fullWidth
+							label="Communication Language"
+							name="communication_language"
+							value={customer.communication_language || ""}
+							onChange={handleChange}
+						/>
+					</Grid>
 
 				<Grid item xs={12} md={6}>
 					<TextField
@@ -501,9 +621,10 @@ const AddCustomer = ({
 					Cancel
 				</Button>
 
-				<Button
-					variant="contained"
-					onClick={handleSave}
+					<Button
+						variant="contained"
+						startIcon={<SaveIcon />}
+						onClick={handleSave}
 					disabled={loading}
 				>
 					{loading ? (
@@ -514,8 +635,21 @@ const AddCustomer = ({
 						"Save Customer"
 					)}
 				</Button>
-			</Stack>
-		</Paper>
-	</Box>);
+				</Stack>
+			</Paper>
+			<CommonAlert
+				open={alert.open}
+				title={alert.title}
+				message={alert.message}
+				onClose={() => {
+					const shouldNavigate = alert.title === "Success" || alert.title === "Saved with Warning";
+					setAlert({ open: false, title: "", message: "" });
+
+					if (shouldNavigate) {
+						navigate(savedCustomerId ? `/CustomerDetails/${savedCustomerId}` : "/Customer");
+					}
+				}}
+			/>
+		</Box>);
 };
 export default AddCustomer;

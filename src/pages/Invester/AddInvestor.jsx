@@ -16,12 +16,14 @@ import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 
 import CommonButton from "../../components/CommonButton/CommonButton";
 import CommonAlert from "../../components/CommonAlert/CommonAlert";
-import { createInvestor } from "../../services/investorService";
+import {
+    createInvestor,
+    CASH_INVESTMENT_TYPES,
+    INVESTOR_STATUSES,
+    MIN_INVESTMENT_AMOUNT
+} from "../../services/investorService";
 import { generateInvestorCode } from "../../utils/investorCode";
 import { formatCurrency } from "../../utils/format";
-
-const INVESTMENT_TYPES = ["Cash", "Bank Transfer", "Cheque", "UPI", "Other"];
-const STATUS_OPTIONS = ["Active", "Inactive", "Blocked"];
 
 const defaultInvestor = {
     investor_name: "",
@@ -42,6 +44,7 @@ const defaultInvestor = {
     postal_code: "",
     status: "Active",
     investment_start_date: new Date().toISOString().split("T")[0],
+    agreement_document_url: "",
     notes: ""
 };
 
@@ -125,9 +128,12 @@ const AddInvestor = ({
             validationErrors.aadhar_number = "Enter a valid 12-digit Aadhaar number.";
         }
 
-        if (!editMode && initialInvestment.amount !== "" &&
-            (Number.isNaN(Number(initialInvestment.amount)) || Number(initialInvestment.amount) < 0)) {
-            validationErrors.amount = "Investment amount must be a positive number.";
+        if (!editMode && initialInvestment.amount !== "") {
+            const amount = Number(initialInvestment.amount);
+
+            if (!Number.isFinite(amount) || amount < MIN_INVESTMENT_AMOUNT) {
+                validationErrors.amount = "Minimum investment amount is ₹1,00,000.";
+            }
         }
 
         setErrors(validationErrors);
@@ -218,7 +224,7 @@ const AddInvestor = ({
                             value={investor.status}
                             onChange={handleChange}
                         >
-                            {STATUS_OPTIONS.map((option) => (
+                            {INVESTOR_STATUSES.map((option) => (
                                 <MenuItem key={option} value={option}>{option}</MenuItem>
                             ))}
                         </TextField>
@@ -415,6 +421,26 @@ const AddInvestor = ({
                     </Grid>
                 </Grid>
 
+                <Divider sx={{ my: 5 }} />
+
+                <Typography variant="h6" mb={3} color="#241B2F">
+                    Agreement
+                </Typography>
+
+                <Grid container spacing={3}>
+                    <Grid item xs={12}>
+                        <TextField
+                            fullWidth
+                            type="url"
+                            label="Agreement Document URL"
+                            name="agreement_document_url"
+                            value={investor.agreement_document_url || ""}
+                            onChange={handleChange}
+                            helperText="Link to the signed agreement or supporting document."
+                        />
+                    </Grid>
+                </Grid>
+
                 {!editMode && (
                     <>
                         <Divider sx={{ my: 5 }} />
@@ -433,8 +459,8 @@ const AddInvestor = ({
                                     value={initialInvestment.amount}
                                     onChange={handleInvestmentChange}
                                     error={!!errors.amount}
-                                    helperText={errors.amount || "Leave blank to onboard without funds yet."}
-                                    slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
+                                    helperText={errors.amount || "Leave blank to onboard without funds yet. Minimum ₹1,00,000 when provided."}
+                                    slotProps={{ htmlInput: { min: MIN_INVESTMENT_AMOUNT, step: "0.01" } }}
                                 />
                             </Grid>
 
@@ -447,7 +473,7 @@ const AddInvestor = ({
                                     value={initialInvestment.investment_type}
                                     onChange={handleInvestmentChange}
                                 >
-                                    {INVESTMENT_TYPES.map((type) => (
+                                    {CASH_INVESTMENT_TYPES.map((type) => (
                                         <MenuItem key={type} value={type}>{type}</MenuItem>
                                     ))}
                                 </TextField>

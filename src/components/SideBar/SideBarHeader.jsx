@@ -19,6 +19,8 @@ const SideBarHeader = ({ collapsed, setCollapsed }) => {
       <button
         className="collapse-btn"
         onClick={() => setCollapsed(!collapsed)}
+        aria-label={collapsed ? "Expand navigation" : "Collapse navigation"}
+        aria-expanded={!collapsed}
       >
         ☰
       </button>

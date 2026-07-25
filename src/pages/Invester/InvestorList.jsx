@@ -27,14 +27,15 @@ import VisibilityIcon from "@mui/icons-material/Visibility";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
 
-import { getInvestors, deleteInvestor } from "../../services/investorService";
+import { closeInvestor, getInvestors } from "../../services/investorService";
 import { formatCurrency } from "../../utils/format";
 
 const getStatusColor = (status) => {
     const colors = {
         Active: "success",
         Inactive: "default",
-        Blocked: "error"
+        "Pending Withdrawal": "warning",
+        Closed: "error"
     };
 
     return colors[status] || "default";
@@ -69,24 +70,24 @@ const InvestorList = () => {
         loadInvestors();
     }, []);
 
-    const handleDelete = async (id) => {
-        const confirmDelete = window.confirm(
-            "Are you sure you want to delete this investor?"
+    const handleClose = async (id) => {
+        const confirmClose = window.confirm(
+            "Close this investor account? Financial history will be preserved."
         );
 
-        if (!confirmDelete) return;
+        if (!confirmClose) return;
 
         try {
             setLoading(true);
 
-            await deleteInvestor(id);
+            await closeInvestor(id);
 
             await loadInvestors();
         } catch (error) {
             setAlert({
                 open: true,
                 title: "Error",
-                message: error.message || "Unable to delete the investor."
+                message: error.message || "Unable to close the investor."
             });
 
             setLoading(false);
@@ -177,10 +178,11 @@ const InvestorList = () => {
                             <EditIcon />
                         </IconButton>
                     </Tooltip>
-                    <Tooltip title="Delete">
+                    <Tooltip title="Close Account">
                         <IconButton
                             color="error"
-                            onClick={() => handleDelete(params.row.id)}
+                            onClick={() => handleClose(params.row.id)}
+                            disabled={params.row.status === "Closed"}
                         >
                             <DeleteIcon />
                         </IconButton>

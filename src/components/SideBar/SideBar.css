@@ -12,7 +12,10 @@
 
 .sidebar {
     width: 260px;
-    /* height: 100vh; */
+    min-height: 100vh;
+    flex: 0 0 auto;
+    position: sticky;
+    top: 0;
     background: linear-gradient(180deg, #241B2F, #2F203E, #342545);
     color: white;
     display: flex;
@@ -106,10 +109,35 @@
     color: var(--muted);
     border-top: 1px solid var(--border);
     line-height: 1.8;
-    position: fixed;
+    position: sticky;
     bottom: 0;
-    /* right: 0; */
-    /* display: flex; */
+    background: #342545;
+}
 
-    
+@media (max-width: 599px) {
+    .sidebar.collapsed {
+        width: 72px;
+    }
+
+    .sidebar.mobile:not(.collapsed) {
+        position: fixed;
+        inset: 0 auto 0 0;
+        z-index: 1300;
+        width: 260px;
+        overflow-y: auto;
+    }
+
+    .sidebar.collapsed .sidebar-header {
+        justify-content: center;
+        padding-inline: 12px;
+    }
+
+    .sidebar.collapsed .sidebar-menu {
+        padding-inline: 8px;
+    }
+
+    .sidebar.collapsed .sidebar-menu a {
+        justify-content: center;
+        gap: 0;
+    }
 }

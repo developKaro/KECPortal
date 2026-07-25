@@ -12,8 +12,9 @@ import {
 
 import CommonButton from "../CommonButton/CommonButton";
 import { formatCurrency } from "../../utils/format";
+import { MAX_INTEREST_RATE, MIN_INTEREST_RATE } from "../../services/investorService";
 
-const SETTLEMENT_STATUSES = ["Active", "Completed", "Closed"];
+const SETTLEMENT_STATUSES = ["Pending", "Partial", "Partially Settled", "Settled", "Completed", "Cancelled"];
 
 const emptyAssignment = {
     investor_id: "",
@@ -21,7 +22,33 @@ const emptyAssignment = {
     interest_rate: "",
     repayment_due_date: "",
     remarks: "",
-    settlement_status: "Active"
+    settlement_status: "Pending"
+};
+
+export const validateInvestorAssignment = ({ form, isEdit, selectedInvestor }) => {
+    const validationErrors = {};
+
+    if (!isEdit && !form.investor_id) {
+        validationErrors.investor_id = "Select an investor.";
+    }
+
+    if (!isEdit) {
+        const amount = Number(form.investment_amount);
+
+        if (!Number.isFinite(amount) || amount <= 0) {
+            validationErrors.investment_amount = "Enter a positive investment amount.";
+        } else if (selectedInvestor && amount > Number(selectedInvestor.available_balance || 0)) {
+            validationErrors.investment_amount = `Exceeds available balance (${formatCurrency(selectedInvestor.available_balance)}).`;
+        }
+    }
+
+    const rate = Number(form.interest_rate);
+
+    if (!Number.isFinite(rate) || rate < MIN_INTEREST_RATE || rate > MAX_INTEREST_RATE) {
+        validationErrors.interest_rate = "Interest rate must be between 1% and 5%.";
+    }
+
+    return validationErrors;
 };
 
 /**
@@ -45,7 +72,7 @@ const AssignInvestorDialog = ({
 
     useEffect(() => {
         if (open) {
-            setForm(assignmentData || emptyAssignment);
+            setForm({ ...emptyAssignment, ...(assignmentData || {}) });
             setErrors({});
         }
     }, [open, assignmentData]);
@@ -61,23 +88,7 @@ const AssignInvestorDialog = ({
     };
 
     const validate = () => {
-        const validationErrors = {};
-
-        if (!isEdit && !form.investor_id) {
-            validationErrors.investor_id = "Select an investor.";
-        }
-
-        if (!isEdit) {
-            if (form.investment_amount === "" || Number.isNaN(Number(form.investment_amount)) || Number(form.investment_amount) <= 0) {
-                validationErrors.investment_amount = "Enter a valid investment amount.";
-            } else if (selectedInvestor && Number(form.investment_amount) > Number(selectedInvestor.available_balance || 0)) {
-                validationErrors.investment_amount = `Exceeds available balance (${formatCurrency(selectedInvestor.available_balance)}).`;
-            }
-        }
-
-        if (form.interest_rate !== "" && (Number.isNaN(Number(form.interest_rate)) || Number(form.interest_rate) < 0)) {
-            validationErrors.interest_rate = "Enter a valid interest rate.";
-        }
+        const validationErrors = validateInvestorAssignment({ form, isEdit, selectedInvestor });
 
         setErrors(validationErrors);
         return Object.keys(validationErrors).length === 0;
@@ -126,13 +137,14 @@ const AssignInvestorDialog = ({
                             error={!!errors.investment_amount}
                             helperText={errors.investment_amount}
                             disabled={isEdit}
-                            slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
+                            slotProps={{ htmlInput: { min: 0.01, step: "0.01" } }}
                         />
                     </Grid>
 
                     <Grid item xs={12} md={6}>
                         <TextField
                             fullWidth
+                            required
                             type="number"
                             label="Interest Percentage"
                             name="interest_rate"
@@ -140,7 +152,7 @@ const AssignInvestorDialog = ({
                             onChange={handleChange}
                             error={!!errors.interest_rate}
                             helperText={errors.interest_rate}
-                            slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
+                            slotProps={{ htmlInput: { min: MIN_INTEREST_RATE, max: MAX_INTEREST_RATE, step: "0.01" } }}
                         />
                     </Grid>
 
@@ -164,7 +176,7 @@ const AssignInvestorDialog = ({
                                 label="Status"
                                 name="settlement_status"
                                 value={form.settlement_status}
-                                onChange={handleChange}
+                                disabled
                             >
                                 {SETTLEMENT_STATUSES.map((status) => (
                                     <MenuItem key={status} value={status}>{status}</MenuItem>
@@ -188,8 +200,8 @@ const AssignInvestorDialog = ({
                     {isEdit && (
                         <Grid item xs={12}>
                             <Typography variant="caption" color="text.secondary">
-                                To change the invested amount, use "Return Principal" on this assignment instead —
-                                it keeps the investor's balances accurate.
+                                Assignment status is derived from principal returns and cancellation actions.
+                                Update only the interest rate, expected return date, or notes here.
                             </Typography>
                         </Grid>
                     )}

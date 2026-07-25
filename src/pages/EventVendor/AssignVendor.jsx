@@ -1,271 +1,286 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import {
-    Box,
-    Grid,
-    Paper,
-    Typography,
+    Alert,
+    Autocomplete,
     Avatar,
+    Box,
     CircularProgress,
+    Grid,
+    MenuItem,
+    Paper,
     Stack,
     TextField,
-    MenuItem,
-    Autocomplete
+    Typography
 } from "@mui/material";
 
-import EventIcon from "@mui/icons-material/Event";
 import CalendarMonthIcon from "@mui/icons-material/CalendarMonth";
-import LocationOnIcon from "@mui/icons-material/LocationOn";
 import HandshakeIcon from "@mui/icons-material/Handshake";
+import LocationOnIcon from "@mui/icons-material/LocationOn";
 
-import Title from "../../components/Title/Title";
-import CommonButton from "../../components/CommonButton/CommonButton";
 import CommonAlert from "../../components/CommonAlert/CommonAlert";
-
+import CommonButton from "../../components/CommonButton/CommonButton";
+import Title from "../../components/Title/Title";
 import { getEventById } from "../../services/eventService";
 import {
-    getVendors,
     assignVendorToEvent,
-    getVendorCategories
+    getAssignableVendors,
+    getVendorCategories,
+    getVendorSchedulingConflicts
 } from "../../services/vendorService";
+import { formatCurrency } from "../../utils/format";
+
+const EMPTY_ASSIGNMENT = {
+    vendor_id: "",
+    vendor_name: "",
+    service_category: "",
+    agreed_amount: "",
+    advance_paid: "",
+    final_amount: "",
+    assignment_status: "Assigned",
+    assigned_date: new Date().toISOString().split("T")[0],
+    remarks: ""
+};
+
+const ASSIGNMENT_STATUSES = [
+    "Assigned",
+    "In Progress",
+    "Completed",
+    "Cancelled"
+];
 
 const AddAssignVendor = () => {
-
     const navigate = useNavigate();
     const { eventId } = useParams();
 
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
-
+    const [checkingConflicts, setCheckingConflicts] = useState(false);
     const [event, setEvent] = useState(null);
     const [vendors, setVendors] = useState([]);
     const [categories, setCategories] = useState([]);
-
+    const [conflicts, setConflicts] = useState([]);
+    const [formData, setFormData] = useState(() => ({ ...EMPTY_ASSIGNMENT }));
     const [alert, setAlert] = useState({
         open: false,
         title: "",
         message: ""
     });
 
-   const [formData, setFormData] = useState({
-    vendor_id: "",
-    vendor_name: "",
-    service_category: "",
-    agreed_amount: 0,
-    advance_paid: 0,
-    final_amount: 0,
-    payment_status: "Pending",
-    assignment_status: "Assigned",
-    assigned_date: new Date().toISOString().split("T")[0],
-    remarks: ""
-});
+    useEffect(() => {
+        let active = true;
+
+        const loadData = async () => {
+            try {
+                setLoading(true);
+
+                const [eventData, vendorData, categoryData] = await Promise.all([
+                    getEventById(eventId),
+                    getAssignableVendors(),
+                    getVendorCategories()
+                ]);
+
+                if (!active) return;
+
+                setEvent(eventData);
+                setVendors(vendorData);
+                setCategories(categoryData);
+            } catch (error) {
+                if (!active) return;
+
+                setAlert({
+                    open: true,
+                    title: "Error",
+                    message: error.message
+                });
+            } finally {
+                if (active) setLoading(false);
+            }
+        };
+
+        loadData();
+
+        return () => {
+            active = false;
+        };
+    }, [eventId]);
 
     useEffect(() => {
-        loadData();
-    }, []);
+        let active = true;
 
-    const loadData = async () => {
-
-        try {
-
-            setLoading(true);
-
-            const [
-                eventData,
-                vendorData,
-                categoryData
-            ] = await Promise.all([
-                getEventById(eventId),
-                getVendors(),
-                getVendorCategories()
-            ]);
-
-            setEvent(eventData);
-            setVendors(vendorData);
-            setCategories(categoryData);
-
-        } catch (error) {
-
-            setAlert({
-                open: true,
-                title: "Error",
-                message: error.message
-            });
-
-        } finally {
-
-            setLoading(false);
-
+        if (!formData.vendor_id || !event?.event_date) {
+            setConflicts([]);
+            return () => {
+                active = false;
+            };
         }
 
+        const loadConflicts = async () => {
+            try {
+                setCheckingConflicts(true);
+
+                const data = await getVendorSchedulingConflicts({
+                    vendorId: formData.vendor_id,
+                    eventId,
+                    eventDate: event.event_date
+                });
+
+                if (active) setConflicts(data);
+            } catch (error) {
+                if (!active) return;
+
+                setConflicts([]);
+                setAlert({
+                    open: true,
+                    title: "Availability Check",
+                    message: `Vendor availability could not be checked: ${error.message}`
+                });
+            } finally {
+                if (active) setCheckingConflicts(false);
+            }
+        };
+
+        loadConflicts();
+
+        return () => {
+            active = false;
+        };
+    }, [event?.event_date, eventId, formData.vendor_id]);
+
+    const selectedVendor = useMemo(
+        () => vendors.find((vendor) => vendor.id === formData.vendor_id) || null,
+        [formData.vendor_id, vendors]
+    );
+
+    const payableAmount = Number(formData.final_amount || 0) ||
+        Number(formData.agreed_amount || 0);
+    const balanceAmount = Math.max(
+        payableAmount - Number(formData.advance_paid || 0),
+        0
+    );
+
+    const handleChange = (changeEvent) => {
+        const { name, value } = changeEvent.target;
+
+        setFormData((currentData) => ({
+            ...currentData,
+            [name]: value
+        }));
     };
 
-    const handleChange = (e) => {
-
-        const { name, value } = e.target;
-
-        setFormData(prev => {
-
-            const updated = {
-                ...prev,
-                [name]: value
-            };
-
-            updated.balance_amount =
-                Number(updated.agreed_amount || 0) -
-                Number(updated.advance_paid || 0);
-
-            return updated;
-
-        });
-
+    const handleVendorChange = (_, vendor) => {
+        setFormData((currentData) => ({
+            ...currentData,
+            vendor_id: vendor?.id || "",
+            vendor_name: vendor?.vendor_name || "",
+            service_category: vendor?.vendor_categories?.category_name || ""
+        }));
     };
+
     const validateForm = () => {
+        if (!formData.vendor_id) return "Please select a vendor.";
+        if (!formData.service_category) return "Please select a service category.";
 
-    if (!formData.vendor_id) {
+        if (!formData.agreed_amount || Number(formData.agreed_amount) <= 0) {
+            return "Please enter a valid agreed amount.";
+        }
 
-        setAlert({
-            open: true,
-            title: "Validation",
-            message: "Please select a vendor."
-        });
+        if (formData.final_amount && Number(formData.final_amount) <= 0) {
+            return "Final amount must be greater than zero.";
+        }
 
-        return false;
+        if (Number(formData.advance_paid || 0) < 0) {
+            return "Advance amount cannot be negative.";
+        }
 
-    }
+        if (Number(formData.advance_paid || 0) > payableAmount) {
+            return "Advance amount cannot exceed the payable amount.";
+        }
 
-    if (!formData.service_category_id) {
+        if (!formData.assigned_date) return "Assigned date is required.";
 
-        setAlert({
-            open: true,
-            title: "Validation",
-            message: "Please select a service category."
-        });
+        return null;
+    };
 
-        return false;
+    const handleSave = async () => {
+        if (saving) return;
 
-    }
+        const validationMessage = validateForm();
 
-    if (
-        !formData.agreed_amount ||
-        Number(formData.agreed_amount) <= 0
-    ) {
+        if (validationMessage) {
+            setAlert({
+                open: true,
+                title: "Validation",
+                message: validationMessage
+            });
+            return;
+        }
 
-        setAlert({
-            open: true,
-            title: "Validation",
-            message: "Please enter a valid agreed amount."
-        });
+        if (conflicts.length > 0) {
+            const confirmed = window.confirm(
+                "This vendor is already assigned to another event on the same date. Continue with the management override?"
+            );
 
-        return false;
+            if (!confirmed) return;
+        }
 
-    }
+        try {
+            setSaving(true);
 
-    if (
-        Number(formData.advance_paid || 0) >
-        Number(formData.agreed_amount || 0)
-    ) {
-
-        setAlert({
-            open: true,
-            title: "Validation",
-            message: "Advance amount cannot exceed agreed amount."
-        });
-
-        return false;
-
-    }
-
-    return true;
-
-};
-
-const handleSave = async () => {
-
-    if (!validateForm()) return;
-
-    try {
-
-        setSaving(true);
-
-const payload = {
-    event_id: eventId,
-    vendor_id: formData.vendor_id,
-    vendor_name: formData.vendor_name,
-    service_category: formData.service_category,
-    agreed_amount: Number(formData.agreed_amount),
-    advance_paid: Number(formData.advance_paid),
-    final_amount: Number(formData.final_amount),
-    payment_status: formData.payment_status,
-    assignment_status: formData.assignment_status,
-    assigned_date: formData.assigned_date,
-    remarks: formData.remarks
-};
-
-        await assignVendorToEvent(payload);
-
-        setAlert({
-            open: true,
-            title: "Success",
-            message: "Vendor assigned successfully."
-        });
-
-        setTimeout(() => {
+            await assignVendorToEvent({
+                ...formData,
+                event_id: eventId
+            });
 
             navigate(`/EventDetails/${eventId}`, {
                 replace: true,
                 state: {
                     activeTab: 1,
-                    successMessage:
-                        "Vendor assigned successfully."
+                    successMessage: "Vendor assigned successfully."
                 }
             });
-
-        }, 800);
-
-    }
-    catch (error) {
-
-        setAlert({
-            open: true,
-            title: "Error",
-            message: error.message
-        });
-
-    }
-    finally {
-
-        setSaving(false);
-
-    }
-
-};
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message
+            });
+        } finally {
+            setSaving(false);
+        }
+    };
 
     if (loading) {
-
         return (
-
-            <Box
-                display="flex"
-                justifyContent="center"
-                alignItems="center"
-                height="70vh"
-            >
+            <Box display="flex" justifyContent="center" alignItems="center" height="70vh">
                 <CircularProgress />
             </Box>
-
         );
+    }
 
+    if (!event) {
+        return (
+            <Box>
+                <Title>Assign Vendor</Title>
+                <Paper sx={{ p: 4, textAlign: "center" }}>
+                    <Typography variant="h6">Event unavailable</Typography>
+                    <Typography color="text.secondary" sx={{ my: 2 }}>
+                        The event could not be loaded. Return to the event list and try again.
+                    </Typography>
+                    <CommonButton onClick={() => navigate("/Event")}>Back to Events</CommonButton>
+                </Paper>
+                <CommonAlert
+                    {...alert}
+                    onClose={() => setAlert({ open: false, title: "", message: "" })}
+                />
+            </Box>
+        );
     }
 
     return (
-
         <Box>
-
-            <Title>
-                Assign Vendor
-            </Title>
+            <Title>Assign Vendor</Title>
 
             <Paper
                 elevation={0}
@@ -274,251 +289,132 @@ const payload = {
                     borderRadius: 4,
                     p: 4,
                     color: "#fff",
-                    background:
-                        "linear-gradient(135deg,#FF2F6D,#FF8A5B)"
+                    background: "linear-gradient(135deg,#FF2F6D,#FF8A5B)"
                 }}
             >
-
-                <Grid
-                    container
-                    spacing={3}
-                    alignItems="center"
-                >
-
+                <Grid container spacing={3} alignItems="center">
                     <Grid item>
-
-                        <Avatar
-                            sx={{
-                                width: 72,
-                                height: 72,
-                                bgcolor: "rgba(255,255,255,.2)"
-                            }}
-                        >
+                        <Avatar sx={{ width: 72, height: 72, bgcolor: "rgba(255,255,255,.2)" }}>
                             <HandshakeIcon fontSize="large" />
                         </Avatar>
-
                     </Grid>
-
                     <Grid item xs>
-
-                        <Typography
-                            variant="h4"
-                            fontWeight={700}
-                        >
+                        <Typography variant="h4" fontWeight={700}>
                             {event.event_name}
                         </Typography>
-
-                        <Typography sx={{ opacity: .9 }}>
-                            {event.event_code}
-                        </Typography>
-
-                        <Stack
-                            direction="row"
-                            spacing={3}
-                            mt={2}
-                        >
-
-                            <Box
-                                display="flex"
-                                alignItems="center"
-                                gap={1}
-                            >
+                        <Typography sx={{ opacity: 0.9 }}>{event.event_code}</Typography>
+                        <Stack direction={{ xs: "column", sm: "row" }} spacing={3} mt={2}>
+                            <Box display="flex" alignItems="center" gap={1}>
                                 <CalendarMonthIcon />
-                                <Typography>
-                                    {event.event_date}
-                                </Typography>
+                                <Typography>{event.event_date}</Typography>
                             </Box>
-
-                            <Box
-                                display="flex"
-                                alignItems="center"
-                                gap={1}
-                            >
+                            <Box display="flex" alignItems="center" gap={1}>
                                 <LocationOnIcon />
-                                <Typography>
-                                    {event.city || "-"}
-                                </Typography>
+                                <Typography>{event.city || "-"}</Typography>
                             </Box>
-
                         </Stack>
-
                     </Grid>
-
                 </Grid>
-
             </Paper>
-                        <Paper
-                sx={{
-                    p: 4,
-                    borderRadius: 4
-                }}
-            >
 
-                <Typography
-                    variant="h6"
-                    fontWeight={700}
-                    mb={3}
-                >
+            <Paper sx={{ p: 4, borderRadius: 4 }}>
+                <Typography variant="h6" fontWeight={700} mb={3}>
                     Vendor Assignment Details
                 </Typography>
 
                 <Grid container spacing={3}>
-
-                    {/* Vendor */}
-
                     <Grid item xs={12} md={6}>
-
                         <Autocomplete
                             options={vendors}
-                            value={
-                                vendors.find(
-                                    x => x.id === formData.vendor_id
-                                ) || null
-                            }
-                            getOptionLabel={(option) =>
-                                option.vendor_name || ""
-                            }
-                            onChange={(e, value) =>
-
-                                setFormData(prev => ({
-                                    ...prev,
-                                    vendor_id: value?.id || ""
-                                }))
-
-                            }
+                            value={selectedVendor}
+                            getOptionLabel={(option) => option.vendor_name || ""}
+                            isOptionEqualToValue={(option, value) => option.id === value.id}
+                            onChange={handleVendorChange}
+                            renderOption={(props, option) => (
+                                <li {...props} key={option.id}>
+                                    {option.vendor_name}
+                                    {option.status === "Preferred" ? " • Preferred" : ""}
+                                </li>
+                            )}
                             renderInput={(params) => (
-
                                 <TextField
                                     {...params}
                                     required
                                     label="Vendor"
                                     placeholder="Search Vendor"
+                                    helperText={vendors.length === 0
+                                        ? "No active or preferred vendors are available."
+                                        : "Preferred and higher-rated vendors appear first."}
                                 />
-
                             )}
                         />
-
                     </Grid>
 
-                    {/* Service Category */}
-
                     <Grid item xs={12} md={6}>
-
                         <TextField
                             select
                             fullWidth
                             required
                             label="Service Category"
-                            name="service_category_id"
-                            value={formData.service_category_id}
+                            name="service_category"
+                            value={formData.service_category}
                             onChange={handleChange}
                         >
-
-                            {categories.map(category => (
-
-                                <MenuItem
-                                    key={category.id}
-                                    value={category.id}
-                                >
+                            {categories.map((category) => (
+                                <MenuItem key={category.id} value={category.category_name}>
                                     {category.category_name}
                                 </MenuItem>
-
                             ))}
-
                         </TextField>
-
                     </Grid>
 
-                    {/* Vendor Details */}
-
-                    {formData.vendor_id && (() => {
-
-                        const vendor = vendors.find(
-                            x => x.id === formData.vendor_id
-                        );
-
-                        if (!vendor) return null;
-
-                        return (
-
-                            <Grid item xs={12}>
-
-                                <Paper
-                                    variant="outlined"
-                                    sx={{
-                                        p: 3,
-                                        borderRadius: 3,
-                                        bgcolor: "#fafafa"
-                                    }}
-                                >
-
-                                    <Typography
-                                        variant="subtitle1"
-                                        fontWeight={700}
-                                        mb={2}
-                                    >
-                                        Vendor Information
-                                    </Typography>
-
-                                    <Grid container spacing={3}>
-
-                                        <Grid item xs={12} md={3}>
-                                            <Typography color="text.secondary">
-                                                Vendor Code
-                                            </Typography>
-
-                                            <Typography fontWeight={600}>
-                                                {vendor.vendor_code}
-                                            </Typography>
-                                        </Grid>
-
-                                        <Grid item xs={12} md={3}>
-                                            <Typography color="text.secondary">
-                                                Vendor Name
-                                            </Typography>
-
-                                            <Typography fontWeight={600}>
-                                                {vendor.vendor_name}
-                                            </Typography>
-                                        </Grid>
-
-                                        <Grid item xs={12} md={3}>
-                                            <Typography color="text.secondary">
-                                                Category
-                                            </Typography>
-
-                                            <Typography fontWeight={600}>
-                                                {vendor.vendor_categories
-                                                    ?.category_name || "-"}
-                                            </Typography>
-                                        </Grid>
-
-                                        <Grid item xs={12} md={3}>
-                                            <Typography color="text.secondary">
-                                                Status
-                                            </Typography>
-
-                                            <Typography fontWeight={600}>
-                                                {vendor.is_active
-                                                    ? "Active"
-                                                    : "Inactive"}
-                                            </Typography>
-                                        </Grid>
-
+                    {selectedVendor && (
+                        <Grid item xs={12}>
+                            <Paper variant="outlined" sx={{ p: 3, borderRadius: 3, bgcolor: "#fafafa" }}>
+                                <Typography variant="subtitle1" fontWeight={700} mb={2}>
+                                    Vendor Information
+                                </Typography>
+                                <Grid container spacing={3}>
+                                    <Grid item xs={12} md={3}>
+                                        <Typography color="text.secondary">Vendor Code</Typography>
+                                        <Typography fontWeight={600}>{selectedVendor.vendor_code || "-"}</Typography>
                                     </Grid>
+                                    <Grid item xs={12} md={3}>
+                                        <Typography color="text.secondary">Category</Typography>
+                                        <Typography fontWeight={600}>
+                                            {selectedVendor.vendor_categories?.category_name || "-"}
+                                        </Typography>
+                                    </Grid>
+                                    <Grid item xs={12} md={3}>
+                                        <Typography color="text.secondary">Status</Typography>
+                                        <Typography fontWeight={600}>{selectedVendor.status}</Typography>
+                                    </Grid>
+                                    <Grid item xs={12} md={3}>
+                                        <Typography color="text.secondary">Average Rating</Typography>
+                                        <Typography fontWeight={600}>
+                                            {Number(selectedVendor.average_rating || 0).toFixed(1)} / 5
+                                        </Typography>
+                                    </Grid>
+                                </Grid>
+                            </Paper>
+                        </Grid>
+                    )}
 
-                                </Paper>
+                    {checkingConflicts && (
+                        <Grid item xs={12}>
+                            <Alert severity="info">Checking vendor availability…</Alert>
+                        </Grid>
+                    )}
 
-                            </Grid>
-
-                        );
-
-                    })()}
-
-                    {/* Agreed Amount */}
+                    {!checkingConflicts && conflicts.length > 0 && (
+                        <Grid item xs={12}>
+                            <Alert severity="warning">
+                                This vendor is already assigned to {conflicts.length} other event{conflicts.length === 1 ? "" : "s"} on this date: {conflicts.map((conflict) => conflict.events?.event_name).filter(Boolean).join(", ")}. Management can review and override this warning when saving.
+                            </Alert>
+                        </Grid>
+                    )}
 
                     <Grid item xs={12} md={4}>
-
                         <TextField
                             fullWidth
                             required
@@ -527,14 +423,24 @@ const payload = {
                             name="agreed_amount"
                             value={formData.agreed_amount}
                             onChange={handleChange}
+                            slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
                         />
-
                     </Grid>
 
-                    {/* Advance */}
+                    <Grid item xs={12} md={4}>
+                        <TextField
+                            fullWidth
+                            type="number"
+                            label="Final Amount"
+                            name="final_amount"
+                            value={formData.final_amount}
+                            onChange={handleChange}
+                            helperText="Defaults to agreed amount"
+                            slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
+                        />
+                    </Grid>
 
                     <Grid item xs={12} md={4}>
-
                         <TextField
                             fullWidth
                             type="number"
@@ -542,159 +448,85 @@ const payload = {
                             name="advance_paid"
                             value={formData.advance_paid}
                             onChange={handleChange}
+                            slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
                         />
-
                     </Grid>
 
-                    {/* Balance */}
-
-                    <Grid item xs={12} md={4}>
-
+                    <Grid item xs={12}>
                         <Paper
                             variant="outlined"
-                            sx={{
-                                p: 2,
-                                height: "100%",
-                                borderRadius: 2,
-                                display: "flex",
-                                flexDirection: "column",
-                                justifyContent: "center"
-                            }}
+                            sx={{ p: 2.5, borderRadius: 2, bgcolor: "#FFF8F6" }}
                         >
-
-                            <Typography color="text.secondary">
-                                Balance Amount
+                            <Typography color="text.secondary">Pending Amount</Typography>
+                            <Typography variant="h6" fontWeight={700} color="primary">
+                                {formatCurrency(balanceAmount)}
                             </Typography>
-
-                            <Typography
-                                variant="h6"
-                                fontWeight={700}
-                                color="primary"
-                            >
-                                ₹{" "}
-                                {Number(
-                                    formData.balance_amount || 0
-                                ).toLocaleString()}
-                            </Typography>
-
                         </Paper>
-
                     </Grid>
 
-                    {/* Expected Date */}
-
                     <Grid item xs={12} md={6}>
-
                         <TextField
                             fullWidth
+                            required
                             type="date"
-                            label="Expected Completion"
-                            name="expected_date"
-                            value={formData.expected_date}
+                            label="Assigned Date"
+                            name="assigned_date"
+                            value={formData.assigned_date}
                             onChange={handleChange}
-                            InputLabelProps={{
-                                shrink: true
-                            }}
+                            slotProps={{ inputLabel: { shrink: true } }}
                         />
-
                     </Grid>
 
-                    {/* Status */}
-
                     <Grid item xs={12} md={6}>
-
                         <TextField
                             select
                             fullWidth
                             label="Status"
-                            name="status"
-                            value={formData.status}
+                            name="assignment_status"
+                            value={formData.assignment_status}
                             onChange={handleChange}
                         >
-
-                            <MenuItem value="Assigned">
-                                Assigned
-                            </MenuItem>
-
-                            <MenuItem value="In Progress">
-                                In Progress
-                            </MenuItem>
-
-                            <MenuItem value="Completed">
-                                Completed
-                            </MenuItem>
-
-                            <MenuItem value="Cancelled">
-                                Cancelled
-                            </MenuItem>
-
+                            {ASSIGNMENT_STATUSES.map((status) => (
+                                <MenuItem key={status} value={status}>{status}</MenuItem>
+                            ))}
                         </TextField>
-
                     </Grid>
 
-                    {/* Notes */}
-
                     <Grid item xs={12}>
-
                         <TextField
                             fullWidth
                             multiline
                             rows={4}
                             label="Notes"
-                            name="notes"
-                            value={formData.notes}
+                            name="remarks"
+                            value={formData.remarks}
                             onChange={handleChange}
                         />
-
                     </Grid>
-
                 </Grid>
-
             </Paper>
 
-            <Box
-                mt={4}
-                display="flex"
-                justifyContent="flex-end"
-                gap={2}
-            >
-
+            <Box mt={4} display="flex" justifyContent="flex-end" gap={2}>
                 <CommonButton
                     variant="outlined"
                     onClick={() => navigate(-1)}
+                    disabled={saving}
                 >
                     Cancel
                 </CommonButton>
-
-                <CommonButton
-                    loading={saving}
-                    onClick={handleSave}
-                >
+                <CommonButton loading={saving} onClick={handleSave}>
                     Assign Vendor
                 </CommonButton>
-
             </Box>
-                        {/* ==========================
-                    COMMON ALERT
-            ========================== */}
 
             <CommonAlert
                 open={alert.open}
                 title={alert.title}
                 message={alert.message}
-                onClose={() =>
-                    setAlert({
-                        open: false,
-                        title: "",
-                        message: ""
-                    })
-                }
+                onClose={() => setAlert({ open: false, title: "", message: "" })}
             />
-
         </Box>
-
     );
-
 };
 
 export default AddAssignVendor;

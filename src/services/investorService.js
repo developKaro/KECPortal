@@ -1,5 +1,116 @@
 import { supabase } from "./supabase";
 
+export const MIN_INVESTMENT_AMOUNT = 100000;
+export const MIN_INTEREST_RATE = 1;
+export const MAX_INTEREST_RATE = 5;
+export const INVESTMENT_TYPES = ["Cash", "Inventory"];
+export const CASH_INVESTMENT_TYPES = ["Cash"];
+export const INVESTOR_STATUSES = ["Active", "Inactive", "Pending Withdrawal", "Closed"];
+export const WITHDRAWAL_TYPES = ["Partial", "Full", "Emergency"];
+
+const todayString = () => new Date().toISOString().split("T")[0];
+
+const addDays = (dateString, days) => {
+    const date = new Date(`${dateString}T00:00:00`);
+    date.setDate(date.getDate() + days);
+    return date.toISOString().split("T")[0];
+};
+
+export const requirePositiveAmount = (value, label = "Amount") => {
+    const amount = Number(value);
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error(`${label} must be a positive number.`);
+    }
+
+    return amount;
+};
+
+export const requireInvestmentAmount = (value) => {
+    const amount = requirePositiveAmount(value, "Investment amount");
+
+    if (amount < MIN_INVESTMENT_AMOUNT) {
+        throw new Error("Minimum investment amount is ₹1,00,000.");
+    }
+
+    return amount;
+};
+
+export const requireInterestRate = (value) => {
+    const rate = Number(value);
+
+    if (!Number.isFinite(rate) || rate < MIN_INTEREST_RATE || rate > MAX_INTEREST_RATE) {
+        throw new Error("Interest rate must be between 1% and 5%.");
+    }
+
+    return rate;
+};
+
+const requireAllowedValue = (value, allowedValues, label) => {
+    if (!allowedValues.includes(value)) {
+        throw new Error(`${label} is invalid.`);
+    }
+
+    return value;
+};
+
+const queueInAppNotification = async ({ investorId, type, title, message }) => {
+    const { error } = await supabase
+        .from("investor_notifications")
+        .insert([{
+            investor_id: investorId,
+            channel: "In-App",
+            notification_type: type,
+            title,
+            message,
+            status: "Sent",
+            sent_at: new Date().toISOString()
+        }]);
+
+    // Notifications must not make an already-completed financial action appear failed.
+    if (error) {
+        console.error("Unable to queue investor notification:", error.message);
+    }
+};
+
+const recalculateEventAllocationPercentages = async (eventId) => {
+    const { data: assignments, error } = await supabase
+        .from("event_investors")
+        .select("id, investment_amount, settlement_status")
+        .eq("event_id", eventId);
+
+    if (error) {
+        console.error("Unable to recalculate investor allocation percentages:", error.message);
+        return;
+    }
+
+    const activeAssignments = (assignments || []).filter(
+        (assignment) => assignment.settlement_status !== "Cancelled"
+    );
+    const activeTotal = activeAssignments.reduce(
+        (total, assignment) => total + Number(assignment.investment_amount || 0),
+        0
+    );
+
+    const updates = (assignments || []).map((assignment) => {
+        const percentage = assignment.settlement_status === "Cancelled" || activeTotal <= 0
+            ? 0
+            : (Number(assignment.investment_amount || 0) / activeTotal) * 100;
+
+        return supabase
+            .from("event_investors")
+            .update({ allocation_percentage: Number(percentage.toFixed(4)) })
+            .eq("id", assignment.id);
+    });
+
+    const results = await Promise.all(updates);
+    const updateError = results.find((result) => result.error)?.error;
+
+    if (updateError) {
+        console.error("Unable to update one or more investor allocation percentages:", updateError.message);
+    }
+};
+
 /**
  * NOTE: Columns below are verified against the real `investors` and
  * `investor_investments` tables in Supabase (checked via schema
@@ -29,6 +140,7 @@ const INVESTOR_PROFILE_FIELDS = [
     "postal_code",
     "status",
     "investment_start_date",
+    "agreement_document_url",
     "notes"
 ];
 
@@ -72,11 +184,22 @@ export const getInvestorById = async (id) => {
  * behind (the JS client has no multi-table transaction primitive here).
  */
 export const createInvestor = async (investor, initialInvestment) => {
-    const amount = Number(initialInvestment?.amount || 0);
+    const hasInitialInvestment = initialInvestment?.amount !== "" && initialInvestment?.amount !== null && initialInvestment?.amount !== undefined;
+    const amount = hasInitialInvestment ? requireInvestmentAmount(initialInvestment.amount) : 0;
+    const investmentType = hasInitialInvestment
+        ? requireAllowedValue(initialInvestment?.investment_type || "Cash", INVESTMENT_TYPES, "Investment type")
+        : "Cash";
+    const status = investor.status || "Active";
+
+    requireAllowedValue(status, INVESTOR_STATUSES, "Investor status");
+
+    if (investmentType === "Inventory") {
+        throw new Error("Use the inventory investment workflow to record item details and returns.");
+    }
 
     const investorPayload = {
         investor_code: investor.investor_code,
-        ...pickProfileFields(investor),
+        ...pickProfileFields({ ...investor, status }),
         total_investment: amount,
         available_balance: amount,
         allocated_balance: 0
@@ -95,11 +218,11 @@ export const createInvestor = async (investor, initialInvestment) => {
             .from("investor_investments")
             .insert([{
                 investor_id: createdInvestor.id,
-                investment_date: initialInvestment.investment_date || new Date().toISOString().split("T")[0],
+                investment_date: initialInvestment.investment_date || todayString(),
                 amount,
-                investment_type: initialInvestment.investment_type || "Cash",
-                status: "Pending",
-                remarks: "Initial Investment"
+                investment_type: investmentType,
+                status: "Active",
+                remarks: initialInvestment.remarks || "Initial Investment"
             }]);
 
         if (investmentError) {
@@ -108,6 +231,13 @@ export const createInvestor = async (investor, initialInvestment) => {
             await supabase.from("investors").delete().eq("id", createdInvestor.id);
             throw new Error(investmentError.message);
         }
+
+        await queueInAppNotification({
+            investorId: createdInvestor.id,
+            type: "Investment Received",
+            title: "Investment received",
+            message: `Your investment of ₹${amount.toLocaleString("en-IN")} has been recorded.`
+        });
     }
 
     return createdInvestor;
@@ -118,6 +248,10 @@ export const createInvestor = async (investor, initialInvestment) => {
  * excluded — they are derived from investments/assignments/withdrawals.
  */
 export const updateInvestor = async (id, investor) => {
+    if (Object.prototype.hasOwnProperty.call(investor, "status")) {
+        requireAllowedValue(investor.status, INVESTOR_STATUSES, "Investor status");
+    }
+
     const payload = pickProfileFields(investor);
 
     const { data, error } = await supabase
@@ -132,24 +266,41 @@ export const updateInvestor = async (id, investor) => {
     return data;
 };
 
-export const deleteInvestor = async (id) => {
+export const closeInvestor = async (id) => {
     const investor = await getInvestorById(id);
 
-    if (Number(investor?.allocated_balance || 0) > 0) {
+    if (Number(investor?.allocated_balance || 0) > 0 || Number(investor?.available_balance || 0) > 0) {
         throw new Error(
-            "This investor has funds currently assigned to events and cannot be deleted."
+            "This investor still has available or allocated funds. Process all settlements before closing the account."
         );
     }
 
-    const { error } = await supabase
+    const { data: activeInventory, error: inventoryError } = await supabase
+        .from("investor_inventory")
+        .select("id")
+        .eq("investor_id", id)
+        .in("status", ["Available", "In Use"])
+        .limit(1);
+
+    if (inventoryError) throw new Error(inventoryError.message);
+    if (activeInventory?.length) {
+        throw new Error("Return or write off active inventory investments before closing this account.");
+    }
+
+    const { data, error } = await supabase
         .from("investors")
-        .delete()
-        .eq("id", id);
+        .update({ status: "Closed" })
+        .eq("id", id)
+        .select()
+        .single();
 
     if (error) throw new Error(error.message);
 
-    return true;
+    return data;
 };
+
+// Backward-compatible export for older callers. This now preserves history.
+export const deleteInvestor = closeInvestor;
 
 /**
  * Investment history (ledger of capital contributions) for a single
@@ -180,7 +331,9 @@ export const getInvestorEventAssignments = async (investorId) => {
                 id,
                 event_name,
                 event_code,
-                event_date
+                event_date,
+                event_type,
+                status
             )
         `)
         .eq("investor_id", investorId)
@@ -227,19 +380,172 @@ export const getInvestorWithdrawals = async (investorId) => {
     return data;
 };
 
-/**
- * Active investors for dropdowns (Assign Investor, etc.)
- */
-export const getInvestorsLookup = async () => {
+export const getInvestorBonusRecords = async (investorId) => {
     const { data, error } = await supabase
-        .from("investors")
-        .select("id, investor_code, investor_name, available_balance")
-        .eq("status", "Active")
-        .order("investor_name");
+        .from("investor_bonus")
+        .select("*")
+        .eq("investor_id", investorId)
+        .order("bonus_date", { ascending: false });
 
     if (error) throw new Error(error.message);
 
     return data;
+};
+
+export const getActiveBonusRules = async () => {
+    const { data, error } = await supabase
+        .from("bonus_rules")
+        .select("*")
+        .eq("is_active", true)
+        .order("effective_from", { ascending: false });
+
+    if (error) throw new Error(error.message);
+
+    return data;
+};
+
+export const getInvestorInventory = async (investorId) => {
+    const { data, error } = await supabase
+        .from("investor_inventory")
+        .select("*")
+        .eq("investor_id", investorId)
+        .order("created_at", { ascending: false });
+
+    if (error) throw new Error(error.message);
+
+    return data;
+};
+
+export const addInvestorInventory = async (investorId, inventory) => {
+    const quantity = requirePositiveAmount(inventory.quantity, "Quantity");
+    const estimatedValue = requireInvestmentAmount(inventory.estimated_value);
+    const agreedReturnValue = inventory.agreed_return_value === "" || inventory.agreed_return_value === null || inventory.agreed_return_value === undefined
+        ? 0
+        : Number(inventory.agreed_return_value);
+
+    if (!inventory.item_name?.trim()) {
+        throw new Error("Inventory item name is required.");
+    }
+
+    if (!Number.isFinite(agreedReturnValue) || agreedReturnValue < 0) {
+        throw new Error("Agreed return value must be zero or greater.");
+    }
+
+    const investor = await getInvestorById(investorId);
+
+    if (!["Active", "Closed"].includes(investor.status)) {
+        throw new Error("Reactivate this investor before recording a new inventory investment.");
+    }
+
+    const { data, error } = await supabase
+        .from("investor_inventory")
+        .insert([{
+            investor_id: investorId,
+            item_name: inventory.item_name.trim(),
+            item_description: inventory.item_description?.trim() || null,
+            quantity,
+            estimated_value: estimatedValue,
+            agreed_return_value: agreedReturnValue,
+            status: "Available",
+            remarks: inventory.remarks?.trim() || null
+        }])
+        .select()
+        .single();
+
+    if (error) throw new Error(error.message);
+
+    if (investor.status === "Closed") {
+        const { error: statusError } = await supabase
+            .from("investors")
+            .update({ status: "Active" })
+            .eq("id", investorId)
+            .eq("status", "Closed");
+
+        if (statusError) {
+            await supabase.from("investor_inventory").delete().eq("id", data.id);
+            throw new Error(statusError.message);
+        }
+    }
+
+    await queueInAppNotification({
+        investorId,
+        type: "Investment Received",
+        title: "Inventory investment received",
+        message: `${inventory.item_name.trim()} has been recorded as an inventory investment.`
+    });
+
+    return data;
+};
+
+export const getInvestorNotifications = async (investorId) => {
+    const { data, error } = await supabase
+        .from("investor_notifications")
+        .select("*")
+        .eq("investor_id", investorId)
+        .order("created_at", { ascending: false });
+
+    if (error) throw new Error(error.message);
+
+    return data;
+};
+
+export const markInvestorNotificationRead = async (notificationId) => {
+    const { data, error } = await supabase
+        .from("investor_notifications")
+        .update({ status: "Read", read_at: new Date().toISOString() })
+        .eq("id", notificationId)
+        .select()
+        .single();
+
+    if (error) throw new Error(error.message);
+
+    return data;
+};
+
+/**
+ * Active investors for dropdowns (Assign Investor, etc.)
+ */
+export const getInvestorsLookup = async () => {
+    const [{ data: investors, error: investorError }, { data: allocations, error: allocationError }] = await Promise.all([
+        supabase
+            .from("investors")
+            .select("id, investor_code, investor_name, available_balance")
+            .eq("status", "Active"),
+        supabase
+            .from("event_investors")
+            .select("investor_id, created_at")
+            .not("investor_id", "is", null)
+            .order("created_at", { ascending: false })
+    ]);
+
+    if (investorError) throw new Error(investorError.message);
+    if (allocationError) throw new Error(allocationError.message);
+
+    const latestAllocationByInvestor = new Map();
+
+    (allocations || []).forEach((allocation) => {
+        if (!latestAllocationByInvestor.has(allocation.investor_id)) {
+            latestAllocationByInvestor.set(allocation.investor_id, allocation.created_at);
+        }
+    });
+
+    return [...(investors || [])].sort((left, right) => {
+        const balanceDifference = Number(right.available_balance || 0) - Number(left.available_balance || 0);
+        if (balanceDifference) return balanceDifference;
+
+        // For equal balances, least-recently-used investors come first.
+        const leftLastUsed = latestAllocationByInvestor.get(left.id);
+        const rightLastUsed = latestAllocationByInvestor.get(right.id);
+
+        if (!leftLastUsed && rightLastUsed) return -1;
+        if (leftLastUsed && !rightLastUsed) return 1;
+        if (leftLastUsed && rightLastUsed) {
+            const usageDifference = new Date(leftLastUsed) - new Date(rightLastUsed);
+            if (usageDifference) return usageDifference;
+        }
+
+        return left.investor_name.localeCompare(right.investor_name);
+    });
 };
 
 /**
@@ -279,9 +585,18 @@ export const assignInvestorToEvent = async ({
     repayment_due_date,
     remarks
 }) => {
-    const amount = Number(investment_amount);
+    const amount = requirePositiveAmount(investment_amount, "Allocation amount");
+    const rate = requireInterestRate(interest_rate);
+
+    if (!investor_id || !event_id) {
+        throw new Error("Investor and event are required for an allocation.");
+    }
 
     const investor = await getInvestorById(investor_id);
+
+    if (investor.status !== "Active") {
+        throw new Error("Only active investors can be assigned to an event.");
+    }
 
     if (amount > Number(investor.available_balance || 0)) {
         throw new Error(
@@ -295,7 +610,7 @@ export const assignInvestorToEvent = async ({
             event_id,
             investor_id,
             investment_amount: amount,
-            interest_rate: Number(interest_rate || 0),
+            interest_rate: rate,
             repayment_due_date: repayment_due_date || null,
             settlement_status: "Pending",
             repaid_amount: 0,
@@ -306,19 +621,34 @@ export const assignInvestorToEvent = async ({
 
     if (assignError) throw new Error(assignError.message);
 
-    const { error: balanceError } = await supabase
+    const availableBefore = Number(investor.available_balance || 0);
+    const allocatedBefore = Number(investor.allocated_balance || 0);
+    const { data: updatedInvestor, error: balanceError } = await supabase
         .from("investors")
         .update({
-            available_balance: Number(investor.available_balance || 0) - amount,
-            allocated_balance: Number(investor.allocated_balance || 0) + amount
+            available_balance: availableBefore - amount,
+            allocated_balance: allocatedBefore + amount
         })
-        .eq("id", investor_id);
+        .eq("id", investor_id)
+        .eq("available_balance", availableBefore)
+        .eq("allocated_balance", allocatedBefore)
+        .select("id")
+        .maybeSingle();
 
-    if (balanceError) {
+    if (balanceError || !updatedInvestor) {
         // Compensating action so the assignment never outlives its balance update
         await supabase.from("event_investors").delete().eq("id", assignment.id);
-        throw new Error(balanceError.message);
+        throw new Error(balanceError?.message || "The investor balance changed while assigning funds. Refresh and try again.");
     }
+
+    await queueInAppNotification({
+        investorId: investor_id,
+        type: "Funds Allocated",
+        title: "Funds allocated",
+        message: `₹${amount.toLocaleString("en-IN")} has been allocated to an event.`
+    });
+
+    await recalculateEventAllocationPercentages(event_id);
 
     return assignment;
 };
@@ -329,14 +659,15 @@ export const assignInvestorToEvent = async ({
  * changing it would require re-deriving balances; use Return
  * Principal / remove + reassign instead.
  */
-export const updateEventInvestorAssignment = async (assignmentId, { interest_rate, repayment_due_date, remarks, settlement_status }) => {
+export const updateEventInvestorAssignment = async (assignmentId, { interest_rate, repayment_due_date, remarks }) => {
+    const rate = requireInterestRate(interest_rate);
+
     const { data, error } = await supabase
         .from("event_investors")
         .update({
-            interest_rate: Number(interest_rate || 0),
+            interest_rate: rate,
             repayment_due_date: repayment_due_date || null,
-            remarks: remarks || null,
-            settlement_status
+            remarks: remarks || null
         })
         .eq("id", assignmentId)
         .select()
@@ -348,35 +679,73 @@ export const updateEventInvestorAssignment = async (assignmentId, { interest_rat
 };
 
 /**
- * Removes an assignment — only allowed when no principal has been
- * repaid yet (per spec: "Allow removal only when there are no
- * financial transactions"). Restores the investor's balances.
+ * Cancels an assignment — only allowed when no principal has been
+ * repaid yet. The retained row preserves allocation history while the
+ * investor's available balance is restored.
  */
 export const removeEventInvestorAssignment = async (assignment) => {
-    if (Number(assignment.repaid_amount || 0) > 0) {
+    const { data: currentAssignment, error: assignmentLookupError } = await supabase
+        .from("event_investors")
+        .select("*")
+        .eq("id", assignment.id)
+        .single();
+
+    if (assignmentLookupError) throw new Error(assignmentLookupError.message);
+
+    if (Number(currentAssignment.repaid_amount || 0) > 0) {
         throw new Error("This assignment has repayment history and cannot be removed.");
     }
 
-    const investor = await getInvestorById(assignment.investor_id);
+    if (currentAssignment.settlement_status === "Cancelled") {
+        throw new Error("This assignment is already cancelled.");
+    }
 
-    const { error: deleteError } = await supabase
+    const investor = await getInvestorById(currentAssignment.investor_id);
+    const previousStatus = currentAssignment.settlement_status || "Pending";
+
+    let cancelQuery = supabase
         .from("event_investors")
-        .delete()
-        .eq("id", assignment.id);
+        .update({ settlement_status: "Cancelled" })
+        .eq("id", currentAssignment.id)
+        .eq("settlement_status", previousStatus);
 
-    if (deleteError) throw new Error(deleteError.message);
+    cancelQuery = currentAssignment.repaid_amount === null
+        ? cancelQuery.is("repaid_amount", null)
+        : cancelQuery.eq("repaid_amount", currentAssignment.repaid_amount);
 
-    const amount = Number(assignment.investment_amount || 0);
+    const { data: cancelledAssignment, error: cancelError } = await cancelQuery
+        .select("id")
+        .maybeSingle();
 
-    const { error: balanceError } = await supabase
+    if (cancelError) throw new Error(cancelError.message);
+    if (!cancelledAssignment) throw new Error("The assignment changed while cancelling. Refresh and try again.");
+
+    const amount = requirePositiveAmount(currentAssignment.investment_amount, "Allocation amount");
+    const availableBefore = Number(investor.available_balance || 0);
+    const allocatedBefore = Number(investor.allocated_balance || 0);
+
+    const { data: updatedInvestor, error: balanceError } = await supabase
         .from("investors")
         .update({
-            available_balance: Number(investor.available_balance || 0) + amount,
-            allocated_balance: Math.max(Number(investor.allocated_balance || 0) - amount, 0)
+            available_balance: availableBefore + amount,
+            allocated_balance: Math.max(allocatedBefore - amount, 0)
         })
-        .eq("id", assignment.investor_id);
+        .eq("id", currentAssignment.investor_id)
+        .eq("available_balance", availableBefore)
+        .eq("allocated_balance", allocatedBefore)
+        .select("id")
+        .maybeSingle();
 
-    if (balanceError) throw new Error(balanceError.message);
+    if (balanceError || !updatedInvestor) {
+        await supabase
+            .from("event_investors")
+            .update({ settlement_status: previousStatus })
+            .eq("id", currentAssignment.id)
+            .eq("settlement_status", "Cancelled");
+        throw new Error(balanceError?.message || "The investor balance changed while cancelling. Refresh and try again.");
+    }
+
+    await recalculateEventAllocationPercentages(currentAssignment.event_id);
 
     return true;
 };
@@ -387,38 +756,104 @@ export const removeEventInvestorAssignment = async (assignment) => {
  * available_balance and marks the assignment Completed once fully repaid.
  */
 export const returnPrincipal = async (assignment, amount) => {
-    const repayAmount = Number(amount);
+    const repayAmount = requirePositiveAmount(amount, "Principal return amount");
 
-    const outstanding = Number(assignment.investment_amount || 0) - Number(assignment.repaid_amount || 0);
+    const { data: currentAssignment, error: lookupError } = await supabase
+        .from("event_investors")
+        .select("*")
+        .eq("id", assignment.id)
+        .single();
 
-    if (repayAmount <= 0 || repayAmount > outstanding) {
+    if (lookupError) throw new Error(lookupError.message);
+    if (currentAssignment.settlement_status === "Cancelled") {
+        throw new Error("Cancelled assignments cannot receive principal returns.");
+    }
+
+    const outstanding = Number(currentAssignment.investment_amount || 0) - Number(currentAssignment.repaid_amount || 0);
+
+    if (!Number.isFinite(outstanding) || outstanding <= 0 || repayAmount > outstanding) {
         throw new Error(`Enter an amount between ₹1 and ₹${outstanding.toLocaleString("en-IN")} (the outstanding principal).`);
     }
 
-    const newRepaidAmount = Number(assignment.repaid_amount || 0) + repayAmount;
-    const isFullyRepaid = newRepaidAmount >= Number(assignment.investment_amount || 0);
+    const newRepaidAmount = Number(currentAssignment.repaid_amount || 0) + repayAmount;
+    const isFullyRepaid = newRepaidAmount >= Number(currentAssignment.investment_amount || 0);
 
-    const { error: assignmentError } = await supabase
+    const previousRepaidAmount = Number(currentAssignment.repaid_amount || 0);
+    const previousStatus = currentAssignment.settlement_status || "Pending";
+    const investor = await getInvestorById(currentAssignment.investor_id);
+
+    let assignmentUpdate = supabase
         .from("event_investors")
         .update({
             repaid_amount: newRepaidAmount,
-            settlement_status: isFullyRepaid ? "Completed" : assignment.settlement_status
+            settlement_status: isFullyRepaid ? "Completed" : "Partially Settled"
         })
-        .eq("id", assignment.id);
+        .eq("id", currentAssignment.id)
+        .eq("settlement_status", previousStatus);
+
+    assignmentUpdate = currentAssignment.repaid_amount === null
+        ? assignmentUpdate.is("repaid_amount", null)
+        : assignmentUpdate.eq("repaid_amount", currentAssignment.repaid_amount);
+
+    const { data: updatedAssignment, error: assignmentError } = await assignmentUpdate
+        .select("id")
+        .maybeSingle();
 
     if (assignmentError) throw new Error(assignmentError.message);
+    if (!updatedAssignment) throw new Error("The assignment changed while returning principal. Refresh and try again.");
 
-    const investor = await getInvestorById(assignment.investor_id);
+    const availableBefore = Number(investor.available_balance || 0);
+    const allocatedBefore = Number(investor.allocated_balance || 0);
 
-    const { error: balanceError } = await supabase
+    const { data: updatedInvestor, error: balanceError } = await supabase
         .from("investors")
         .update({
-            available_balance: Number(investor.available_balance || 0) + repayAmount,
-            allocated_balance: Math.max(Number(investor.allocated_balance || 0) - repayAmount, 0)
+            available_balance: availableBefore + repayAmount,
+            allocated_balance: Math.max(allocatedBefore - repayAmount, 0)
         })
-        .eq("id", assignment.investor_id);
+        .eq("id", currentAssignment.investor_id)
+        .eq("available_balance", availableBefore)
+        .eq("allocated_balance", allocatedBefore)
+        .select("id")
+        .maybeSingle();
 
-    if (balanceError) throw new Error(balanceError.message);
+    if (balanceError || !updatedInvestor) {
+        await supabase
+            .from("event_investors")
+            .update({ repaid_amount: previousRepaidAmount, settlement_status: previousStatus })
+            .eq("id", currentAssignment.id)
+            .eq("repaid_amount", newRepaidAmount);
+        throw new Error(balanceError?.message || "The investor balance changed while returning principal. Refresh and try again.");
+    }
+
+    const { error: paymentError } = await supabase
+        .from("investor_payments")
+        .insert([{
+            investor_id: currentAssignment.investor_id,
+            payment_type: "Principal Return",
+            amount: repayAmount,
+            payment_date: todayString(),
+            status: "Completed",
+            remarks: "Principal returned from event allocation"
+        }]);
+
+    if (paymentError) {
+        await supabase
+            .from("investors")
+            .update({
+                available_balance: Number(investor.available_balance || 0),
+                allocated_balance: Number(investor.allocated_balance || 0)
+            })
+            .eq("id", currentAssignment.investor_id)
+            .eq("available_balance", availableBefore + repayAmount)
+            .eq("allocated_balance", Math.max(allocatedBefore - repayAmount, 0));
+        await supabase
+            .from("event_investors")
+            .update({ repaid_amount: previousRepaidAmount, settlement_status: previousStatus })
+            .eq("id", currentAssignment.id)
+            .eq("repaid_amount", newRepaidAmount);
+        throw new Error(paymentError.message);
+    }
 
     return true;
 };
@@ -437,6 +872,35 @@ export const recordInterest = async ({
     interest_amount,
     remarks
 }) => {
+    const amount = requirePositiveAmount(interest_amount, "Interest amount");
+
+    if (!investor_id || !event_id) {
+        throw new Error("Investor and event are required for an interest record.");
+    }
+
+    if (!interest_period_from || !interest_period_to) {
+        throw new Error("Interest period start and end dates are required.");
+    }
+
+    if (new Date(`${interest_period_from}T00:00:00`) > new Date(`${interest_period_to}T00:00:00`)) {
+        throw new Error("Interest period end date must be on or after the start date.");
+    }
+
+    const { data: overlappingRecords, error: overlapError } = await supabase
+        .from("investor_interest")
+        .select("id")
+        .eq("investor_id", investor_id)
+        .eq("event_id", event_id)
+        .lte("interest_period_from", interest_period_to)
+        .gte("interest_period_to", interest_period_from)
+        .limit(1);
+
+    if (overlapError) throw new Error(overlapError.message);
+
+    if (overlappingRecords?.length) {
+        throw new Error("An interest record already exists for part of this period.");
+    }
+
     const { data, error } = await supabase
         .from("investor_interest")
         .insert([{
@@ -444,7 +908,7 @@ export const recordInterest = async ({
             event_id,
             interest_period_from,
             interest_period_to,
-            interest_amount: Number(interest_amount),
+            interest_amount: amount,
             payment_status: "Pending",
             remarks: remarks || null
         }])
@@ -461,19 +925,25 @@ export const recordInterest = async ({
  * Increases both total_investment and available_balance.
  */
 export const addInvestment = async (investor_id, { amount, investment_type, investment_date, remarks }) => {
-    const investAmount = Number(amount);
+    const investAmount = requireInvestmentAmount(amount);
+    const investmentType = requireAllowedValue(investment_type || "Cash", INVESTMENT_TYPES, "Investment type");
+    const investor = await getInvestorById(investor_id);
 
-    if (investAmount <= 0) {
-        throw new Error("Investment amount must be greater than zero.");
+    if (!["Active", "Closed"].includes(investor.status)) {
+        throw new Error("Reactivate this investor before recording a new investment.");
+    }
+
+    if (investmentType === "Inventory") {
+        throw new Error("Use the inventory investment workflow to record item details and returns.");
     }
 
     const { data: investmentRow, error: investmentError } = await supabase
         .from("investor_investments")
         .insert([{
             investor_id,
-            investment_date: investment_date || new Date().toISOString().split("T")[0],
+            investment_date: investment_date || todayString(),
             amount: investAmount,
-            investment_type: investment_type || "Cash",
+            investment_type: investmentType,
             status: "Active",
             remarks: remarks || "Additional Investment"
         }])
@@ -482,50 +952,99 @@ export const addInvestment = async (investor_id, { amount, investment_type, inve
 
     if (investmentError) throw new Error(investmentError.message);
 
-    const investor = await getInvestorById(investor_id);
-
-    const { error: balanceError } = await supabase
+    const totalBefore = Number(investor.total_investment || 0);
+    const availableBefore = Number(investor.available_balance || 0);
+    const { data: updatedInvestor, error: balanceError } = await supabase
         .from("investors")
         .update({
-            total_investment: Number(investor.total_investment || 0) + investAmount,
-            available_balance: Number(investor.available_balance || 0) + investAmount
+            total_investment: totalBefore + investAmount,
+            available_balance: availableBefore + investAmount,
+            status: "Active"
         })
-        .eq("id", investor_id);
+        .eq("id", investor_id)
+        .eq("total_investment", totalBefore)
+        .eq("available_balance", availableBefore)
+        .select("id")
+        .maybeSingle();
 
-    if (balanceError) {
+    if (balanceError || !updatedInvestor) {
         await supabase.from("investor_investments").delete().eq("id", investmentRow.id);
-        throw new Error(balanceError.message);
+        throw new Error(balanceError?.message || "The investor balance changed while saving. Refresh and try again.");
     }
+
+    await queueInAppNotification({
+        investorId: investor_id,
+        type: "Investment Received",
+        title: "Investment received",
+        message: `Your investment of ₹${investAmount.toLocaleString("en-IN")} has been recorded.`
+    });
 
     return investmentRow;
 };
 
 /**
- * Principal Withdrawal — only unallocated (available) principal can be
- * withdrawn; funds already assigned to active events are untouched.
- * Creates a withdrawal record + a completed payment ledger entry.
+ * Principal Withdrawal — records a request against currently available
+ * principal. Approval/processing is deliberately separate so the request
+ * does not move money before notice and management checks complete.
  */
-export const withdrawPrincipal = async (investor_id, { amount, withdrawal_type, reason }) => {
-    const withdrawAmount = Number(amount);
+export const withdrawPrincipal = async (investor_id, { amount, withdrawal_type, notice_period_days, reason }) => {
+    const withdrawAmount = requirePositiveAmount(amount, "Withdrawal amount");
+    const withdrawalType = requireAllowedValue(withdrawal_type || "Partial", WITHDRAWAL_TYPES, "Withdrawal type");
 
     const investor = await getInvestorById(investor_id);
 
-    if (withdrawAmount <= 0 || withdrawAmount > Number(investor.available_balance || 0)) {
+    if (withdrawAmount > Number(investor.available_balance || 0)) {
         throw new Error(
             `Enter an amount between ₹1 and ₹${Number(investor.available_balance || 0).toLocaleString("en-IN")} (available balance).`
         );
     }
 
+    if (withdrawalType === "Full" && withdrawAmount !== Number(investor.available_balance || 0)) {
+        throw new Error("A full withdrawal request must equal the current available balance.");
+    }
+
+    if (withdrawalType === "Full" && Number(investor.allocated_balance || 0) > 0) {
+        throw new Error("A full withdrawal cannot be requested while funds are allocated to events.");
+    }
+
+    const { data: openWithdrawals, error: openWithdrawalError } = await supabase
+        .from("investor_withdrawals")
+        .select("requested_amount, approved_amount, status")
+        .eq("investor_id", investor_id)
+        .in("status", ["Requested", "Under Review", "Approved"]);
+
+    if (openWithdrawalError) throw new Error(openWithdrawalError.message);
+
+    const alreadyRequested = (openWithdrawals || []).reduce(
+        (total, withdrawal) => total + Number(withdrawal.approved_amount ?? withdrawal.requested_amount ?? 0),
+        0
+    );
+
+    if (alreadyRequested + withdrawAmount > Number(investor.available_balance || 0)) {
+        throw new Error("Open withdrawal requests already reserve part of the available balance.");
+    }
+
+    const noticePeriod = withdrawalType === "Emergency"
+        ? 0
+        : Number(notice_period_days || 30);
+
+    if (![0, 30, 45].includes(noticePeriod)) {
+        throw new Error("Withdrawal planning period must be 30 or 45 days.");
+    }
+
+    const requestDate = todayString();
+
     const { data: withdrawalRow, error: withdrawalError } = await supabase
         .from("investor_withdrawals")
         .insert([{
             investor_id,
-            withdrawal_type: withdrawal_type || "Partial",
+            withdrawal_type: withdrawalType,
             requested_amount: withdrawAmount,
-            approved_amount: withdrawAmount,
-            request_date: new Date().toISOString().split("T")[0],
-            status: "Processed",
-            processed_at: new Date().toISOString(),
+            approved_amount: null,
+            request_date: requestDate,
+            notice_period_days: noticePeriod,
+            eligible_date: noticePeriod === 0 ? requestDate : addDays(requestDate, noticePeriod),
+            status: "Requested",
             reason: reason || null
         }])
         .select()
@@ -533,30 +1052,251 @@ export const withdrawPrincipal = async (investor_id, { amount, withdrawal_type, 
 
     if (withdrawalError) throw new Error(withdrawalError.message);
 
-    const { error: paymentError } = await supabase
+    const { error: statusError } = await supabase
+        .from("investors")
+        .update({ status: "Pending Withdrawal" })
+        .eq("id", investor_id);
+
+    if (statusError) {
+        await supabase.from("investor_withdrawals").delete().eq("id", withdrawalRow.id);
+        throw new Error(statusError.message);
+    }
+
+    await queueInAppNotification({
+        investorId: investor_id,
+        type: "Withdrawal Status Changed",
+        title: "Withdrawal requested",
+        message: `Your ${withdrawalType.toLowerCase()} withdrawal request for ₹${withdrawAmount.toLocaleString("en-IN")} is awaiting review.`
+    });
+
+    return withdrawalRow;
+};
+
+const getWithdrawalById = async (withdrawalId) => {
+    const { data, error } = await supabase
+        .from("investor_withdrawals")
+        .select("*")
+        .eq("id", withdrawalId)
+        .single();
+
+    if (error) throw new Error(error.message);
+
+    return data;
+};
+
+const getOtherOpenWithdrawals = async (investorId, withdrawalId) => {
+    const { data, error } = await supabase
+        .from("investor_withdrawals")
+        .select("id")
+        .eq("investor_id", investorId)
+        .neq("id", withdrawalId)
+        .in("status", ["Requested", "Under Review", "Approved"]);
+
+    if (error) throw new Error(error.message);
+
+    return data || [];
+};
+
+/**
+ * Applies management decisions to a withdrawal request. Approval keeps funds
+ * in place; processing creates the payout ledger entry and only then reduces
+ * principal. This is intentionally explicit so a request can never be treated
+ * as a completed payment.
+ */
+export const reviewInvestorWithdrawal = async (withdrawalId, action) => {
+    const normalizedAction = String(action || "").toLowerCase();
+
+    if (!["approve", "reject", "process"].includes(normalizedAction)) {
+        throw new Error("Withdrawal action is invalid.");
+    }
+
+    const withdrawal = await getWithdrawalById(withdrawalId);
+    const investor = await getInvestorById(withdrawal.investor_id);
+
+    if (normalizedAction === "approve") {
+        if (!["Requested", "Under Review"].includes(withdrawal.status)) {
+            throw new Error("Only requested or under-review withdrawals can be approved.");
+        }
+
+        const approvedAmount = requirePositiveAmount(withdrawal.requested_amount, "Approved amount");
+
+        if (approvedAmount > Number(investor.available_balance || 0)) {
+            throw new Error("The investor no longer has enough available balance for this request.");
+        }
+
+        const { data, error } = await supabase
+            .from("investor_withdrawals")
+            .update({ status: "Approved", approved_amount: approvedAmount })
+            .eq("id", withdrawalId)
+            .in("status", ["Requested", "Under Review"])
+            .select()
+            .maybeSingle();
+
+        if (error) throw new Error(error.message);
+        if (!data) throw new Error("The withdrawal changed while it was being approved. Refresh and try again.");
+
+        await queueInAppNotification({
+            investorId: withdrawal.investor_id,
+            type: "Withdrawal Status Changed",
+            title: "Withdrawal approved",
+            message: `Your withdrawal request for ₹${approvedAmount.toLocaleString("en-IN")} has been approved.`
+        });
+
+        return data;
+    }
+
+    if (normalizedAction === "reject") {
+        if (!["Requested", "Under Review", "Approved"].includes(withdrawal.status)) {
+            throw new Error("This withdrawal can no longer be rejected.");
+        }
+
+        const { data, error } = await supabase
+            .from("investor_withdrawals")
+            .update({ status: "Rejected" })
+            .eq("id", withdrawalId)
+            .in("status", ["Requested", "Under Review", "Approved"])
+            .select()
+            .maybeSingle();
+
+        if (error) throw new Error(error.message);
+        if (!data) throw new Error("The withdrawal changed while it was being rejected. Refresh and try again.");
+
+        const otherOpenWithdrawals = await getOtherOpenWithdrawals(withdrawal.investor_id, withdrawalId);
+
+        if (!otherOpenWithdrawals.length && investor.status === "Pending Withdrawal") {
+            const { error: statusError } = await supabase
+                .from("investors")
+                .update({ status: "Active" })
+                .eq("id", withdrawal.investor_id)
+                .eq("status", "Pending Withdrawal");
+
+            if (statusError) throw new Error(statusError.message);
+        }
+
+        await queueInAppNotification({
+            investorId: withdrawal.investor_id,
+            type: "Withdrawal Status Changed",
+            title: "Withdrawal rejected",
+            message: "Your withdrawal request was not approved. Please contact management for details."
+        });
+
+        return data;
+    }
+
+    if (withdrawal.status !== "Approved") {
+        throw new Error("Only approved withdrawals can be processed.");
+    }
+
+    const eligibleDate = withdrawal.eligible_date || withdrawal.request_date;
+
+    if (eligibleDate && todayString() < eligibleDate) {
+        throw new Error(`This withdrawal becomes eligible on ${eligibleDate}.`);
+    }
+
+    const payoutAmount = requirePositiveAmount(
+        withdrawal.approved_amount ?? withdrawal.requested_amount,
+        "Withdrawal payout"
+    );
+    const availableBefore = Number(investor.available_balance || 0);
+    const totalBefore = Number(investor.total_investment || 0);
+    const allocatedBefore = Number(investor.allocated_balance || 0);
+
+    if (payoutAmount > availableBefore || payoutAmount > totalBefore) {
+        throw new Error("The investor no longer has enough principal to process this withdrawal.");
+    }
+
+    if (withdrawal.withdrawal_type === "Full" && allocatedBefore > 0) {
+        throw new Error("A full withdrawal cannot be processed while funds remain allocated to events.");
+    }
+
+    const { data: payment, error: paymentError } = await supabase
         .from("investor_payments")
         .insert([{
-            investor_id,
+            investor_id: withdrawal.investor_id,
             payment_type: "Withdrawal",
-            amount: withdrawAmount,
-            payment_date: new Date().toISOString().split("T")[0],
+            amount: payoutAmount,
+            payment_date: todayString(),
             status: "Completed",
-            remarks: reason || "Principal withdrawal"
-        }]);
+            remarks: `${withdrawal.withdrawal_type} principal withdrawal`
+        }])
+        .select()
+        .single();
 
     if (paymentError) throw new Error(paymentError.message);
 
-    const { error: balanceError } = await supabase
+    const otherOpenWithdrawals = await getOtherOpenWithdrawals(withdrawal.investor_id, withdrawalId);
+    const totalAfter = Math.max(totalBefore - payoutAmount, 0);
+    const availableAfter = Math.max(availableBefore - payoutAmount, 0);
+    const statusAfter = otherOpenWithdrawals.length
+        ? "Pending Withdrawal"
+        : totalAfter === 0 && allocatedBefore === 0
+            ? "Closed"
+            : "Active";
+
+    const { data: updatedInvestor, error: balanceError } = await supabase
         .from("investors")
         .update({
-            available_balance: Number(investor.available_balance || 0) - withdrawAmount,
-            total_investment: Math.max(Number(investor.total_investment || 0) - withdrawAmount, 0)
+            total_investment: totalAfter,
+            available_balance: availableAfter,
+            status: statusAfter
         })
-        .eq("id", investor_id);
+        .eq("id", withdrawal.investor_id)
+        .eq("total_investment", totalBefore)
+        .eq("available_balance", availableBefore)
+        .select("id")
+        .maybeSingle();
 
-    if (balanceError) throw new Error(balanceError.message);
+    if (balanceError || !updatedInvestor) {
+        await supabase.from("investor_payments").delete().eq("id", payment.id);
+        throw new Error(balanceError?.message || "The investor balance changed while processing. Refresh and try again.");
+    }
 
-    return withdrawalRow;
+    const { data: processedWithdrawal, error: processError } = await supabase
+        .from("investor_withdrawals")
+        .update({ status: "Processed", processed_at: new Date().toISOString() })
+        .eq("id", withdrawalId)
+        .eq("status", "Approved")
+        .select()
+        .maybeSingle();
+
+    if (processError || !processedWithdrawal) {
+        await supabase
+            .from("investors")
+            .update({
+                total_investment: totalBefore,
+                available_balance: availableBefore,
+                status: investor.status
+            })
+            .eq("id", withdrawal.investor_id);
+        await supabase.from("investor_payments").delete().eq("id", payment.id);
+        throw new Error(processError?.message || "The withdrawal changed while processing. Refresh and try again.");
+    }
+
+    const { error: bonusResetError } = await supabase
+        .from("investor_bonus")
+        .insert([{
+            investor_id: withdrawal.investor_id,
+            eligibility_start_date: todayString(),
+            continuous_years: 0,
+            bonus_percentage: 0,
+            bonus_amount: 0,
+            status: "Reset",
+            reset_reason: `${withdrawal.withdrawal_type} withdrawal processed`,
+            bonus_date: todayString()
+        }]);
+
+    if (bonusResetError) {
+        console.error("Unable to record bonus reset:", bonusResetError.message);
+    }
+
+    await queueInAppNotification({
+        investorId: withdrawal.investor_id,
+        type: "Withdrawal Status Changed",
+        title: "Withdrawal processed",
+        message: `Your withdrawal of ₹${payoutAmount.toLocaleString("en-IN")} has been processed.`
+    });
+
+    return processedWithdrawal;
 };
 
 /**
@@ -565,28 +1305,64 @@ export const withdrawPrincipal = async (investor_id, { amount, withdrawal_type, 
  * (computed via investorCalculations from the caller's already-loaded
  * data) so we validate against the real figure shown on screen.
  */
-export const withdrawInterest = async (investor_id, { amount, reference_number, remarks }, pendingInterest) => {
-    const withdrawAmount = Number(amount);
+export const withdrawInterest = async (investor_id, { amount, reference_number, remarks }) => {
+    const withdrawAmount = requirePositiveAmount(amount, "Interest withdrawal amount");
+    const [interestRecords, payments] = await Promise.all([
+        getInvestorInterestRecords(investor_id),
+        getInvestorPayments(investor_id)
+    ]);
+    const totalInterest = interestRecords.reduce((total, record) => total + Number(record.interest_amount || 0), 0);
+    const totalInterestPaid = payments
+        .filter((payment) => payment.payment_type === "Interest" && payment.status === "Completed")
+        .reduce((total, payment) => total + Number(payment.amount || 0), 0);
+    const pendingInterest = Math.max(totalInterest - totalInterestPaid, 0);
 
-    if (withdrawAmount <= 0 || withdrawAmount > Number(pendingInterest || 0)) {
+    if (withdrawAmount > pendingInterest) {
         throw new Error(
-            `Enter an amount between ₹1 and ₹${Number(pendingInterest || 0).toLocaleString("en-IN")} (pending interest).`
+            `Enter an amount between ₹1 and ₹${pendingInterest.toLocaleString("en-IN")} (pending interest).`
         );
     }
 
-    const { error } = await supabase
+    const { data: payment, error } = await supabase
         .from("investor_payments")
         .insert([{
             investor_id,
             payment_type: "Interest",
             amount: withdrawAmount,
-            payment_date: new Date().toISOString().split("T")[0],
+            payment_date: todayString(),
             reference_number: reference_number || null,
             status: "Completed",
             remarks: remarks || "Interest withdrawal"
-        }]);
+        }])
+        .select()
+        .single();
 
     if (error) throw new Error(error.message);
+
+    if (Math.abs(withdrawAmount - pendingInterest) < 0.01) {
+        const pendingIds = interestRecords
+            .filter((record) => record.payment_status === "Pending")
+            .map((record) => record.id);
+
+        if (pendingIds.length) {
+            const { error: interestUpdateError } = await supabase
+                .from("investor_interest")
+                .update({ payment_status: "Paid", paid_date: todayString() })
+                .in("id", pendingIds);
+
+            if (interestUpdateError) {
+                await supabase.from("investor_payments").delete().eq("id", payment.id);
+                throw new Error(interestUpdateError.message);
+            }
+        }
+    }
+
+    await queueInAppNotification({
+        investorId: investor_id,
+        type: "Interest Paid",
+        title: "Interest paid",
+        message: `An interest payment of ₹${withdrawAmount.toLocaleString("en-IN")} has been recorded.`
+    });
 
     return true;
 };

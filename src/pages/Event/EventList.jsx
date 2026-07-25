@@ -24,7 +24,7 @@ import AddIcon from "@mui/icons-material/Add";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import EditIcon from "@mui/icons-material/Edit";
-import DeleteIcon from "@mui/icons-material/Delete";
+import ArchiveIcon from "@mui/icons-material/Archive";
 
 import Loader from "../../components/Loader/Loader";
 
@@ -32,6 +32,7 @@ import {
     getEvents,
     deleteEvent
 } from "../../services/eventService";
+import { canEditEvent } from "../../utils/eventLifecycle";
 
 const EventList = () => {
 
@@ -69,7 +70,7 @@ const EventList = () => {
 
     const handleDelete = async (id) => {
 
-        if (!window.confirm("Delete this event?")) return;
+        if (!window.confirm("Archive this event? Its history and financial records will be preserved.")) return;
 
         try {
 
@@ -243,23 +244,26 @@ const EventList = () => {
 
                     <Tooltip title="Edit">
 
-                        <IconButton
+                        <span>
+                            <IconButton
 
-                            color="warning"
+                                color="warning"
 
-                            onClick={() =>
-                                navigate(`/EditEvent/${params.row.id}`)
-                            }
+                                onClick={() =>
+                                    navigate(`/EditEvent/${params.row.id}`)
+                                }
+                                disabled={!canEditEvent(params.row.status)}
 
-                        >
+                            >
 
-                            <EditIcon />
+                                <EditIcon />
 
-                        </IconButton>
+                            </IconButton>
+                        </span>
 
                     </Tooltip>
 
-                    <Tooltip title="Delete">
+                    <Tooltip title="Archive">
 
                         <IconButton
 
@@ -271,7 +275,7 @@ const EventList = () => {
 
                         >
 
-                            <DeleteIcon />
+                            <ArchiveIcon />
 
                         </IconButton>
 

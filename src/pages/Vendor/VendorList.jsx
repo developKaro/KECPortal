@@ -24,7 +24,7 @@ import CommonButton from "../../components/CommonButton/CommonButton";
 
 import {
     getVendors,
-    deleteVendor
+    deactivateVendor
 } from "../../services/vendorService";
 
 const VendorList = () => {
@@ -75,19 +75,33 @@ const VendorList = () => {
 
     };
 
-    const handleDelete = async (id) => {
+    const handleDeactivate = async (vendor) => {
+
+        if (vendor.status === "Inactive") return;
+
+        const confirmed = window.confirm(
+            `Deactivate ${vendor.vendor_name}? Their history will be preserved and they will no longer be available for new assignments.`
+        );
+
+        if (!confirmed) return;
 
         try {
 
-            await deleteVendor(id);
+            await deactivateVendor(vendor.id);
+
+            setVendors((currentVendors) =>
+                currentVendors.map((item) =>
+                    item.id === vendor.id
+                        ? { ...item, status: "Inactive" }
+                        : item
+                )
+            );
 
             setAlert({
                 open: true,
                 title: "Success",
-                message: "Vendor deleted successfully."
+                message: "Vendor deactivated successfully."
             });
-
-            loadVendors();
 
         }
         catch (error) {
@@ -108,7 +122,7 @@ const VendorList = () => {
 
             item.vendor_name?.toLowerCase().includes(search.toLowerCase()) ||
             item.vendor_code?.toLowerCase().includes(search.toLowerCase()) ||
-            item.phone?.includes(search)
+            item.mobile?.includes(search)
 
         );
 
@@ -180,14 +194,21 @@ const VendorList = () => {
 
                     </Tooltip>
 
-                    <Tooltip title="Delete">
+                    <Tooltip
+                        title={params.row.status === "Inactive"
+                            ? "Vendor is inactive"
+                            : "Deactivate vendor"}
+                    >
 
-                        <IconButton
-                            color="error"
-                            onClick={() => handleDelete(params.row.id)}
-                        >
-                            <DeleteIcon />
-                        </IconButton>
+                        <span>
+                            <IconButton
+                                color="error"
+                                disabled={params.row.status === "Inactive"}
+                                onClick={() => handleDeactivate(params.row)}
+                            >
+                                <DeleteIcon />
+                            </IconButton>
+                        </span>
 
                     </Tooltip>
 

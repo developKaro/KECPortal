@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
     Dialog,
@@ -14,12 +14,24 @@ import CommonButton from "../CommonButton/CommonButton";
 
 const PAYMENT_TYPES = ["Income", "Expense"];
 
-const PAYMENT_CATEGORIES = [
+const INCOME_CATEGORIES = [
     "Advance",
     "Partial",
     "Balance",
     "Full",
+    "Other"
+];
+
+const EXPENSE_CATEGORIES = [
+    "Vendor",
+    "Petrol",
+    "Labour",
+    "Food",
+    "Accommodation",
+    "Transport",
+    "Porter",
     "Refund",
+    "Miscellaneous",
     "Other"
 ];
 
@@ -56,6 +68,10 @@ const PaymentFormDialog = ({
 
     const [errors, setErrors] = useState({});
 
+    useEffect(() => {
+        if (open) setErrors({});
+    }, [open, mode]);
+
     const isViewMode = mode === "view";
 
     const validate = () => {
@@ -86,8 +102,12 @@ const PaymentFormDialog = ({
             validationErrors.payment_mode = "Payment Method is required.";
         }
 
-        if (payment.payment_type === "Expense" && !payment.vendor_id) {
-            validationErrors.vendor_id = "Vendor is required for expense payments.";
+        if (
+            payment.payment_type === "Expense" &&
+            payment.payment_category === "Vendor" &&
+            !payment.vendor_id
+        ) {
+            validationErrors.vendor_id = "Vendor is required for vendor payments.";
         }
 
         setErrors(validationErrors);
@@ -100,14 +120,21 @@ const PaymentFormDialog = ({
 
         const { name, value } = event.target;
 
-        onChange({
+        const nextPayment = {
             ...payment,
             [name]: value,
-            // Clear vendor selection when switching away from Expense
             ...(name === "payment_type" && value !== "Expense"
-                ? { vendor_id: "" }
+                ? { vendor_id: "", payment_category: "Advance" }
+                : {}),
+            ...(name === "payment_type" && value === "Expense"
+                ? { payment_category: "Vendor" }
+                : {}),
+            ...(name === "payment_category" && value === "Refund"
+                ? { payment_type: "Expense", vendor_id: "" }
                 : {})
-        });
+        };
+
+        onChange(nextPayment);
 
     };
 
@@ -120,6 +147,13 @@ const PaymentFormDialog = ({
         onSave();
 
     };
+
+    const availableCategories = payment.payment_type === "Expense"
+        ? EXPENSE_CATEGORIES
+        : INCOME_CATEGORIES;
+    const displayedCategories = payment.payment_category && !availableCategories.includes(payment.payment_category)
+        ? [...availableCategories, payment.payment_category]
+        : availableCategories;
 
     return (
 
@@ -200,7 +234,7 @@ const PaymentFormDialog = ({
                             helperText={errors.payment_category}
                             disabled={isViewMode}
                         >
-                            {PAYMENT_CATEGORIES.map((category) => (
+                            {displayedCategories.map((category) => (
                                 <MenuItem key={category} value={category}>
                                     {category}
                                 </MenuItem>
@@ -213,8 +247,8 @@ const PaymentFormDialog = ({
                             <TextField
                                 select
                                 fullWidth
-                                required
-                                label="Vendor"
+                                required={payment.payment_category === "Vendor"}
+                                label={payment.payment_category === "Vendor" ? "Vendor" : "Vendor (optional)"}
                                 name="vendor_id"
                                 value={payment.vendor_id || ""}
                                 onChange={handleFieldChange}
@@ -222,6 +256,7 @@ const PaymentFormDialog = ({
                                 helperText={errors.vendor_id}
                                 disabled={isViewMode}
                             >
+                                <MenuItem value="">No vendor</MenuItem>
                                 {vendors.map((vendor) => (
                                     <MenuItem key={vendor.id} value={vendor.id}>
                                         {vendor.vendor_name}

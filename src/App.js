@@ -18,7 +18,12 @@ import EventDetails from "./pages/Event/EventDetails";
 import EditEvent from "./pages/Event/EditEvent";
 import AddVendor from "./pages/Vendor/AddVendor";
 import EditVendor from "./pages/Vendor/EditVendor";
+import VendorDetails from "./pages/Vendor/VendorDetails";
 import AddAssignVendor from "./pages/EventVendor/AssignVendor"
+import PaymentsOverview from "./pages/Finance/PaymentsOverview";
+import ExpensesOverview from "./pages/Finance/ExpensesOverview";
+import EmployeeOverview from "./pages/Employee/EmployeeOverview";
+import SettingsOverview from "./pages/Settings/SettingsOverview";
 
 function App() {
   return (
@@ -37,6 +42,7 @@ function App() {
           <Route path="Vendor" element={<VendorList />} />
           <Route path="/AddVendor" element={<AddVendor />} />
           <Route path="/EditVendor/:id" element={<EditVendor />} />
+          <Route path="/VendorDetails/:id" element={<VendorDetails />} />
           <Route path="Customer" element={<CustomerList />} />
           <Route path="/AddCustomer" element={<AddCustomer />} />
           <Route path="/EditCustomer/:id" element={<EditCustomer />} />
@@ -45,6 +51,10 @@ function App() {
           <Route path="/AddInvestor" element={<AddInvestor />} />
           <Route path="/EditInvestor/:id" element={<EditInvestor />} />
           <Route path="/InvestorDetails/:id" element={<InvestorDetails />} />
+          <Route path="Payment" element={<PaymentsOverview />} />
+          <Route path="Expense" element={<ExpensesOverview />} />
+          <Route path="Employee" element={<EmployeeOverview />} />
+          <Route path="Settings" element={<SettingsOverview />} />
         </Route>
       </Routes>
     </BrowserRouter>

@@ -1,8 +1,5 @@
-import { render, screen } from '@testing-library/react';
-import App from './App';
+import { formatCurrency } from "./utils/format";
 
-test('renders learn react link', () => {
-  render(<App />);
-  const linkElement = screen.getByText(/learn react/i);
-  expect(linkElement).toBeInTheDocument();
+test("formats portal currency values", () => {
+  expect(formatCurrency(125000)).toContain("1,25,000");
 });
