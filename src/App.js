@@ -19,6 +19,10 @@ import EditEvent from "./pages/Event/EditEvent";
 import AddVendor from "./pages/Vendor/AddVendor";
 import EditVendor from "./pages/Vendor/EditVendor";
 import AddAssignVendor from "./pages/EventVendor/AssignVendor"
+import StaffList from "./pages/Staff/StaffList";
+import AddStaff from "./pages/Staff/AddStaff";
+import EditStaff from "./pages/Staff/EditStaff";
+import StaffDetails from "./pages/Staff/StaffDetails";
 
 function App() {
   return (
@@ -45,6 +49,10 @@ function App() {
           <Route path="/AddInvestor" element={<AddInvestor />} />
           <Route path="/EditInvestor/:id" element={<EditInvestor />} />
           <Route path="/InvestorDetails/:id" element={<InvestorDetails />} />
+          <Route path="Employee" element={<StaffList />} />
+          <Route path="/AddStaff" element={<AddStaff />} />
+          <Route path="/EditStaff/:id" element={<EditStaff />} />
+          <Route path="/StaffDetails/:id" element={<StaffDetails />} />
         </Route>
       </Routes>
     </BrowserRouter>
