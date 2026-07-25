@@ -5,7 +5,10 @@ import CustomerPage from "./pages/Customer/CustomerPage";
 import EventList from "./pages/Event/EventList";
 import Dashboard from "./pages/Dashboard/Dashboard";
 import VendorList from "./pages/Vendor/VendorList";
-import InvestorPage from "./pages/Invester/InvestorPage";
+import InvestorList from "./pages/Invester/InvestorList";
+import AddInvestor from "./pages/Invester/AddInvestor";
+import EditInvestor from "./pages/Invester/EditInvestor";
+import InvestorDetails from "./pages/Invester/InvestorDetails";
 import CustomerList from "./pages/Customer/CustomerList";
 import AddCustomer from "./pages/Customer/AddCustomer";
 import CustomerDetails from "./pages/Customer/CustomerDetails";
@@ -38,7 +41,10 @@ function App() {
           <Route path="/AddCustomer" element={<AddCustomer />} />
           <Route path="/EditCustomer/:id" element={<EditCustomer />} />
           <Route path="/CustomerDetails/:id" element={<CustomerDetails />} />
-          <Route path="Investor" element={<InvestorPage />} />
+          <Route path="Investor" element={<InvestorList />} />
+          <Route path="/AddInvestor" element={<AddInvestor />} />
+          <Route path="/EditInvestor/:id" element={<EditInvestor />} />
+          <Route path="/InvestorDetails/:id" element={<InvestorDetails />} />
         </Route>
       </Routes>
     </BrowserRouter>
