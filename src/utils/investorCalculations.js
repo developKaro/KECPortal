@@ -31,8 +31,8 @@ export const calculateInvestorSummary = ({
 
     const totalInterestEarned = sum(interestRecords, (i) => i.interest_amount);
     const totalInterestPaid = sum(
-        interestRecords.filter((i) => i.payment_status === "Paid"),
-        (i) => i.interest_amount
+        payments.filter((p) => p.payment_type === "Interest Payment" && p.status === "Completed"),
+        (p) => p.amount
     );
     const pendingInterest = Math.max(totalInterestEarned - totalInterestPaid, 0);
 
@@ -152,8 +152,8 @@ export const buildInvestorLedger = ({
                 type: row.payment_type || "Payment",
                 event: "-",
                 debit: 0,
-                credit: 0,
-                notes: `${row.payment_type || "Payment"} - ${row.status}`,
+                credit: Number(row.amount || 0),
+                notes: row.remarks || `${row.status}${row.reference_number ? " — Ref: " + row.reference_number : ""}`,
                 affectsPrincipal: false
             })),
         ...withdrawals.map((row) => ({
