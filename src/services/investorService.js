@@ -166,3 +166,63 @@ export const getInvestorInvestments = async (investorId) => {
 
     return data;
 };
+
+/**
+ * Event assignments for an investor, joined with the event's name/date
+ * so the Events tab doesn't need a second round trip per row.
+ */
+export const getInvestorEventAssignments = async (investorId) => {
+    const { data, error } = await supabase
+        .from("event_investors")
+        .select(`
+            *,
+            event:event_id (
+                id,
+                event_name,
+                event_code,
+                event_date
+            )
+        `)
+        .eq("investor_id", investorId)
+        .order("created_at", { ascending: false });
+
+    if (error) throw new Error(error.message);
+
+    return data;
+};
+
+export const getInvestorInterestRecords = async (investorId) => {
+    const { data, error } = await supabase
+        .from("investor_interest")
+        .select("*")
+        .eq("investor_id", investorId)
+        .order("interest_period_to", { ascending: false });
+
+    if (error) throw new Error(error.message);
+
+    return data;
+};
+
+export const getInvestorPayments = async (investorId) => {
+    const { data, error } = await supabase
+        .from("investor_payments")
+        .select("*")
+        .eq("investor_id", investorId)
+        .order("payment_date", { ascending: false });
+
+    if (error) throw new Error(error.message);
+
+    return data;
+};
+
+export const getInvestorWithdrawals = async (investorId) => {
+    const { data, error } = await supabase
+        .from("investor_withdrawals")
+        .select("*")
+        .eq("investor_id", investorId)
+        .order("request_date", { ascending: false });
+
+    if (error) throw new Error(error.message);
+
+    return data;
+};

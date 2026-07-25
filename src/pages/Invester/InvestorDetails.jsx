@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import {
@@ -9,6 +9,8 @@ import {
     Divider,
     Paper,
     Stack,
+    Tab,
+    Tabs,
     Typography
 } from "@mui/material";
 import { DataGrid } from "@mui/x-data-grid";
@@ -22,8 +24,16 @@ import CommonAlert from "../../components/CommonAlert/CommonAlert";
 import SummaryCard from "../../components/SummaryCard/SummaryCard";
 import {
     getInvestorById,
-    getInvestorInvestments
+    getInvestorInvestments,
+    getInvestorEventAssignments,
+    getInvestorInterestRecords,
+    getInvestorPayments,
+    getInvestorWithdrawals
 } from "../../services/investorService";
+import {
+    calculateInvestorSummary,
+    buildInvestorLedger
+} from "../../utils/investorCalculations";
 import { formatCurrency, formatDate } from "../../utils/format";
 
 const getStatusColor = (status) => {
@@ -32,7 +42,12 @@ const getStatusColor = (status) => {
         Inactive: "default",
         Blocked: "error",
         Completed: "primary",
-        Closed: "default"
+        Closed: "default",
+        Pending: "warning",
+        Paid: "success",
+        Requested: "warning",
+        Approved: "info",
+        Rejected: "error"
     };
 
     return colors[status] || "default";
@@ -50,9 +65,11 @@ const InfoItem = ({ label, value }) => (
 );
 
 /**
- * Phase 1 scope: investor profile, balances, and capital contribution
- * history. Full Overview / Events / Transactions tabs and the
- * financial dashboard are delivered in the next phase.
+ * Phase 2: full financial dashboard + Overview / Events / Transactions
+ * tabs, all computed from real Supabase data (event_investors,
+ * investor_interest, investor_payments, investor_withdrawals).
+ * Write actions (Assign Investor, Record Interest, Withdrawals,
+ * Additional Investment) are read-only here — those land in Phase 3.
  */
 const InvestorDetails = () => {
     const { id } = useParams();
@@ -61,6 +78,11 @@ const InvestorDetails = () => {
     const [loading, setLoading] = useState(true);
     const [investor, setInvestor] = useState(null);
     const [investments, setInvestments] = useState([]);
+    const [assignments, setAssignments] = useState([]);
+    const [interestRecords, setInterestRecords] = useState([]);
+    const [payments, setPayments] = useState([]);
+    const [withdrawals, setWithdrawals] = useState([]);
+    const [tabValue, setTabValue] = useState(0);
     const [alert, setAlert] = useState({ open: false, title: "", message: "" });
 
     useEffect(() => {
@@ -68,13 +90,28 @@ const InvestorDetails = () => {
             try {
                 setLoading(true);
 
-                const [investorData, investmentData] = await Promise.all([
+                const [
+                    investorData,
+                    investmentData,
+                    assignmentData,
+                    interestData,
+                    paymentData,
+                    withdrawalData
+                ] = await Promise.all([
                     getInvestorById(id),
-                    getInvestorInvestments(id)
+                    getInvestorInvestments(id),
+                    getInvestorEventAssignments(id),
+                    getInvestorInterestRecords(id),
+                    getInvestorPayments(id),
+                    getInvestorWithdrawals(id)
                 ]);
 
                 setInvestor(investorData);
                 setInvestments(investmentData || []);
+                setAssignments(assignmentData || []);
+                setInterestRecords(interestData || []);
+                setPayments(paymentData || []);
+                setWithdrawals(withdrawalData || []);
             } catch (error) {
                 setAlert({
                     open: true,
@@ -88,6 +125,23 @@ const InvestorDetails = () => {
 
         loadInvestor();
     }, [id]);
+
+    const summary = useMemo(
+        () => calculateInvestorSummary({ investor, assignments, interestRecords, payments, withdrawals }),
+        [investor, assignments, interestRecords, payments, withdrawals]
+    );
+
+    const ledger = useMemo(
+        () => buildInvestorLedger({
+            investments,
+            assignments,
+            events: assignments.map((a) => a.event).filter(Boolean),
+            interestRecords,
+            payments,
+            withdrawals
+        }),
+        [investments, assignments, interestRecords, payments, withdrawals]
+    );
 
     if (loading) {
         return <Loader />;
@@ -109,50 +163,104 @@ const InvestorDetails = () => {
         );
     }
 
-    const summaryMetrics = [
-        {
-            label: "Total Investment",
-            value: formatCurrency(investor.total_investment),
-            color: "blue",
-            icon: <PersonIcon />
-        },
-        {
-            label: "Available Balance",
-            value: formatCurrency(investor.available_balance),
-            color: "green",
-            icon: <PersonIcon />
-        },
-        {
-            label: "Allocated Balance",
-            value: formatCurrency(investor.allocated_balance),
-            color: "orange",
-            icon: <PersonIcon />
-        }
+    const dashboardMetrics = [
+        { label: "Total Investment", value: formatCurrency(summary.totalInvestment), color: "blue", icon: <PersonIcon /> },
+        { label: "Total Assigned", value: formatCurrency(summary.totalAssigned), color: "orange", icon: <PersonIcon /> },
+        { label: "Available Balance", value: formatCurrency(summary.availableBalance), color: "green", icon: <PersonIcon /> },
+        { label: "Outstanding Principal", value: formatCurrency(summary.outstandingPrincipal), color: "purple", icon: <PersonIcon /> },
+        { label: "Total Interest Earned", value: formatCurrency(summary.totalInterestEarned), color: "green", icon: <PersonIcon /> },
+        { label: "Total Interest Paid", value: formatCurrency(summary.totalInterestPaid), color: "blue", icon: <PersonIcon /> },
+        { label: "Pending Interest", value: formatCurrency(summary.pendingInterest), color: "orange", icon: <PersonIcon /> },
+        { label: "Principal Withdrawn", value: formatCurrency(summary.totalPrincipalWithdrawn), color: "red", icon: <PersonIcon /> },
+        { label: "Active Investments", value: summary.activeInvestments, color: "blue", icon: <PersonIcon /> },
+        { label: "Completed Investments", value: summary.completedInvestments, color: "purple", icon: <PersonIcon /> }
     ];
 
-    const investmentColumns = [
+    const eventColumns = [
         {
-            field: "investment_date",
-            headerName: "Date",
+            field: "event_name",
+            headerName: "Event Name",
+            flex: 1,
+            minWidth: 180,
+            valueGetter: (_, row) => row.event?.event_name || "-"
+        },
+        {
+            field: "event_code",
+            headerName: "Event ID",
             width: 130,
+            valueGetter: (_, row) => row.event?.event_code || "-"
+        },
+        {
+            field: "event_date",
+            headerName: "Event Date",
+            width: 130,
+            valueGetter: (_, row) => row.event?.event_date,
             valueFormatter: (value) => formatDate(value)
         },
         {
-            field: "amount",
-            headerName: "Amount",
-            width: 150,
+            field: "investment_amount",
+            headerName: "Investment",
+            width: 140,
             valueFormatter: (value) => formatCurrency(value)
         },
-        { field: "investment_type", headerName: "Type", width: 150 },
         {
-            field: "status",
+            field: "interest_rate",
+            headerName: "Interest %",
+            width: 110,
+            valueFormatter: (value) => (value === null || value === undefined ? "-" : `${value}%`)
+        },
+        {
+            field: "created_at",
+            headerName: "Assignment Date",
+            width: 150,
+            valueFormatter: (value) => formatDate(value?.split("T")[0])
+        },
+        {
+            field: "repaid_amount",
+            headerName: "Principal Returned",
+            width: 160,
+            valueFormatter: (value) => formatCurrency(value)
+        },
+        {
+            field: "outstanding",
+            headerName: "Outstanding",
+            width: 140,
+            valueGetter: (_, row) => Math.max(Number(row.investment_amount || 0) - Number(row.repaid_amount || 0), 0),
+            valueFormatter: (value) => formatCurrency(value)
+        },
+        {
+            field: "settlement_status",
             headerName: "Status",
             width: 130,
             renderCell: (params) => (
-                <Chip size="small" label={params.value} color={getStatusColor(params.value)} />
+                <Chip size="small" label={params.value || "Pending"} color={getStatusColor(params.value)} />
             )
+        }
+    ];
+
+    const ledgerColumns = [
+        { field: "date", headerName: "Date", width: 120, valueFormatter: (value) => formatDate(value) },
+        { field: "type", headerName: "Transaction Type", width: 190 },
+        { field: "event", headerName: "Event", flex: 1, minWidth: 160 },
+        {
+            field: "debit",
+            headerName: "Debit",
+            width: 130,
+            valueFormatter: (value) => (value ? formatCurrency(value) : "-")
         },
-        { field: "remarks", headerName: "Remarks", flex: 1, minWidth: 200 }
+        {
+            field: "credit",
+            headerName: "Credit",
+            width: 130,
+            valueFormatter: (value) => (value ? formatCurrency(value) : "-")
+        },
+        {
+            field: "runningBalance",
+            headerName: "Running Balance",
+            width: 160,
+            valueFormatter: (value) => (value === null ? "-" : formatCurrency(value))
+        },
+        { field: "notes", headerName: "Notes", flex: 1, minWidth: 200 }
     ];
 
     return (
@@ -176,11 +284,7 @@ const InvestorDetails = () => {
                                 {investor.investor_code || "Investor code unavailable"}
                             </Typography>
                             <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
-                                <Chip
-                                    size="small"
-                                    label={investor.status || "Active"}
-                                    color={getStatusColor(investor.status)}
-                                />
+                                <Chip size="small" label={investor.status || "Active"} color={getStatusColor(investor.status)} />
                             </Stack>
                         </Box>
                     </Stack>
@@ -205,69 +309,103 @@ const InvestorDetails = () => {
                         </Button>
                     </Stack>
                 </Stack>
+
+                <Divider sx={{ my: 3 }} />
+
+                <Tabs
+                    value={tabValue}
+                    onChange={(_, value) => setTabValue(value)}
+                    variant="scrollable"
+                    scrollButtons="auto"
+                    sx={{ "& .MuiTab-root": { textTransform: "none", fontWeight: 700 } }}
+                >
+                    <Tab label="Overview" />
+                    <Tab label={`Events (${assignments.length})`} />
+                    <Tab label={`Transactions (${ledger.length})`} />
+                </Tabs>
             </Paper>
 
             <Stack spacing={3}>
-                <SummaryCard metrics={summaryMetrics} />
+                <SummaryCard metrics={dashboardMetrics} />
 
-                <Paper sx={{ p: { xs: 2.5, sm: 3 }, borderRadius: 3 }}>
-                    <Typography variant="h6" fontWeight={700}>
-                        Investor Information
-                    </Typography>
-                    <Divider sx={{ my: 2.5 }} />
-                    <Box
-                        sx={{
-                            display: "grid",
-                            gridTemplateColumns: { xs: "1fr", sm: "repeat(2, minmax(0, 1fr))", md: "repeat(3, minmax(0, 1fr))" },
-                            gap: 3
-                        }}
-                    >
-                        <InfoItem label="Mobile" value={investor.mobile} />
-                        <InfoItem label="Alternate Mobile" value={investor.alternate_mobile} />
-                        <InfoItem label="Email" value={investor.email} />
-                        <InfoItem label="PAN Number" value={investor.pan_number} />
-                        <InfoItem label="Aadhaar Number" value={investor.aadhar_number} />
-                        <InfoItem label="Investment Start Date" value={formatDate(investor.investment_start_date)} />
-                        <InfoItem label="Bank Name" value={investor.bank_name} />
-                        <InfoItem label="Account Number" value={investor.bank_account_number} />
-                        <InfoItem label="IFSC" value={investor.bank_ifsc} />
-                        <Box sx={{ gridColumn: { xs: "auto", md: "1 / -1" } }}>
-                            <InfoItem
-                                label="Address"
-                                value={[investor.address_line1, investor.address_line2, investor.city, investor.state, investor.postal_code, investor.country]
-                                    .filter(Boolean)
-                                    .join(", ")}
-                            />
+                {tabValue === 0 && (
+                    <Paper sx={{ p: { xs: 2.5, sm: 3 }, borderRadius: 3 }}>
+                        <Typography variant="h6" fontWeight={700}>
+                            Investor Information
+                        </Typography>
+                        <Divider sx={{ my: 2.5 }} />
+                        <Box
+                            sx={{
+                                display: "grid",
+                                gridTemplateColumns: { xs: "1fr", sm: "repeat(2, minmax(0, 1fr))", md: "repeat(3, minmax(0, 1fr))" },
+                                gap: 3
+                            }}
+                        >
+                            <InfoItem label="Mobile" value={investor.mobile} />
+                            <InfoItem label="Alternate Mobile" value={investor.alternate_mobile} />
+                            <InfoItem label="Email" value={investor.email} />
+                            <InfoItem label="PAN Number" value={investor.pan_number} />
+                            <InfoItem label="Aadhaar Number" value={investor.aadhar_number} />
+                            <InfoItem label="Investment Start Date" value={formatDate(investor.investment_start_date)} />
+                            <InfoItem label="Bank Name" value={investor.bank_name} />
+                            <InfoItem label="Account Number" value={investor.bank_account_number} />
+                            <InfoItem label="IFSC" value={investor.bank_ifsc} />
+                            <Box sx={{ gridColumn: { xs: "auto", md: "1 / -1" } }}>
+                                <InfoItem
+                                    label="Address"
+                                    value={[investor.address_line1, investor.address_line2, investor.city, investor.state, investor.postal_code, investor.country]
+                                        .filter(Boolean)
+                                        .join(", ")}
+                                />
+                            </Box>
+                            <Box sx={{ gridColumn: { xs: "auto", md: "1 / -1" } }}>
+                                <InfoItem label="Notes" value={investor.notes} />
+                            </Box>
                         </Box>
-                        <Box sx={{ gridColumn: { xs: "auto", md: "1 / -1" } }}>
-                            <InfoItem label="Notes" value={investor.notes} />
-                        </Box>
-                    </Box>
-                </Paper>
+                    </Paper>
+                )}
 
-                <Paper sx={{ p: { xs: 2, sm: 3 }, borderRadius: 3 }}>
-                    <Typography variant="h6" fontWeight={700} sx={{ mb: 0.5 }}>
-                        Investment History
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-                        Capital contributions recorded for this investor.
-                    </Typography>
-                    <DataGrid
-                        autoHeight
-                        rows={investments}
-                        columns={investmentColumns}
-                        getRowId={(row) => row.id}
-                        disableRowSelectionOnClick
-                        pageSizeOptions={[10, 25, 50]}
-                        initialState={{
-                            pagination: { paginationModel: { pageSize: 10 } }
-                        }}
-                        sx={{
-                            borderRadius: 2,
-                            "& .MuiDataGrid-columnHeaders": { bgcolor: "#FFF8F6" }
-                        }}
-                    />
-                </Paper>
+                {tabValue === 1 && (
+                    <Paper sx={{ p: { xs: 2, sm: 3 }, borderRadius: 3 }}>
+                        <Typography variant="h6" fontWeight={700} sx={{ mb: 0.5 }}>
+                            Event Assignments
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
+                            Every event this investor's funds have been assigned to.
+                        </Typography>
+                        <DataGrid
+                            autoHeight
+                            rows={assignments}
+                            columns={eventColumns}
+                            getRowId={(row) => row.id}
+                            disableRowSelectionOnClick
+                            pageSizeOptions={[10, 25, 50]}
+                            initialState={{ pagination: { paginationModel: { pageSize: 10 } } }}
+                            sx={{ borderRadius: 2, "& .MuiDataGrid-columnHeaders": { bgcolor: "#FFF8F6" } }}
+                        />
+                    </Paper>
+                )}
+
+                {tabValue === 2 && (
+                    <Paper sx={{ p: { xs: 2, sm: 3 }, borderRadius: 3 }}>
+                        <Typography variant="h6" fontWeight={700} sx={{ mb: 0.5 }}>
+                            Transaction Ledger
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
+                            Complete passbook-style history: investments, event assignments, interest, and withdrawals.
+                        </Typography>
+                        <DataGrid
+                            autoHeight
+                            rows={ledger}
+                            columns={ledgerColumns}
+                            getRowId={(row) => row.id}
+                            disableRowSelectionOnClick
+                            pageSizeOptions={[10, 25, 50]}
+                            initialState={{ pagination: { paginationModel: { pageSize: 10 } } }}
+                            sx={{ borderRadius: 2, "& .MuiDataGrid-columnHeaders": { bgcolor: "#FFF8F6" } }}
+                        />
+                    </Paper>
+                )}
             </Stack>
 
             <CommonAlert
