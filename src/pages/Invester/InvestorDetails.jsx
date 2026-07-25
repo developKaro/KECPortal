@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import {
@@ -22,13 +22,21 @@ import PersonIcon from "@mui/icons-material/Person";
 import Loader from "../../components/Loader/Loader";
 import CommonAlert from "../../components/CommonAlert/CommonAlert";
 import SummaryCard from "../../components/SummaryCard/SummaryCard";
+import CommonButton from "../../components/CommonButton/CommonButton";
+import InvestorTransactionDialog from "../../components/InvestorTransactionDialog/InvestorTransactionDialog";
+import AddIcon from "@mui/icons-material/Add";
+import RemoveCircleOutlineIcon from "@mui/icons-material/RemoveCircleOutlined";
+import CurrencyRupeeIcon from "@mui/icons-material/CurrencyRupee";
 import {
     getInvestorById,
     getInvestorInvestments,
     getInvestorEventAssignments,
     getInvestorInterestRecords,
     getInvestorPayments,
-    getInvestorWithdrawals
+    getInvestorWithdrawals,
+    addInvestment,
+    withdrawPrincipal,
+    withdrawInterest
 } from "../../services/investorService";
 import {
     calculateInvestorSummary,
@@ -65,11 +73,10 @@ const InfoItem = ({ label, value }) => (
 );
 
 /**
- * Phase 2: full financial dashboard + Overview / Events / Transactions
- * tabs, all computed from real Supabase data (event_investors,
- * investor_interest, investor_payments, investor_withdrawals).
- * Write actions (Assign Investor, Record Interest, Withdrawals,
- * Additional Investment) are read-only here — those land in Phase 3.
+ * Phase 2 dashboard + Phase 3 write actions: Additional Investment,
+ * Principal Withdrawal, Interest Withdrawal (investor-level actions).
+ * Assign Investor / Record Interest / Return Principal live on the
+ * Event Details Investors tab instead, since they're event-scoped.
  */
 const InvestorDetails = () => {
     const { id } = useParams();
@@ -85,51 +92,85 @@ const InvestorDetails = () => {
     const [tabValue, setTabValue] = useState(0);
     const [alert, setAlert] = useState({ open: false, title: "", message: "" });
 
-    useEffect(() => {
-        const loadInvestor = async () => {
-            try {
-                setLoading(true);
+    // Transaction dialog state
+    const [transactionMode, setTransactionMode] = useState(null); // "investment" | "withdraw_principal" | "withdraw_interest"
+    const [submittingTransaction, setSubmittingTransaction] = useState(false);
 
-                const [
-                    investorData,
-                    investmentData,
-                    assignmentData,
-                    interestData,
-                    paymentData,
-                    withdrawalData
-                ] = await Promise.all([
-                    getInvestorById(id),
-                    getInvestorInvestments(id),
-                    getInvestorEventAssignments(id),
-                    getInvestorInterestRecords(id),
-                    getInvestorPayments(id),
-                    getInvestorWithdrawals(id)
-                ]);
+    const loadInvestor = useCallback(async () => {
+        try {
+            setLoading(true);
 
-                setInvestor(investorData);
-                setInvestments(investmentData || []);
-                setAssignments(assignmentData || []);
-                setInterestRecords(interestData || []);
-                setPayments(paymentData || []);
-                setWithdrawals(withdrawalData || []);
-            } catch (error) {
-                setAlert({
-                    open: true,
-                    title: "Error",
-                    message: error.message || "Unable to load the investor."
-                });
-            } finally {
-                setLoading(false);
-            }
-        };
+            const [
+                investorData,
+                investmentData,
+                assignmentData,
+                interestData,
+                paymentData,
+                withdrawalData
+            ] = await Promise.all([
+                getInvestorById(id),
+                getInvestorInvestments(id),
+                getInvestorEventAssignments(id),
+                getInvestorInterestRecords(id),
+                getInvestorPayments(id),
+                getInvestorWithdrawals(id)
+            ]);
 
-        loadInvestor();
+            setInvestor(investorData);
+            setInvestments(investmentData || []);
+            setAssignments(assignmentData || []);
+            setInterestRecords(interestData || []);
+            setPayments(paymentData || []);
+            setWithdrawals(withdrawalData || []);
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message || "Unable to load the investor."
+            });
+        } finally {
+            setLoading(false);
+        }
     }, [id]);
+
+    useEffect(() => {
+        loadInvestor();
+    }, [loadInvestor]);
 
     const summary = useMemo(
         () => calculateInvestorSummary({ investor, assignments, interestRecords, payments, withdrawals }),
         [investor, assignments, interestRecords, payments, withdrawals]
     );
+
+    const handleSaveTransaction = async (formValues) => {
+        if (submittingTransaction) return; // Prevent duplicate submissions
+
+        try {
+            setSubmittingTransaction(true);
+
+            if (transactionMode === "investment") {
+                await addInvestment(id, formValues);
+                setAlert({ open: true, title: "Success", message: "Investment recorded successfully." });
+            } else if (transactionMode === "withdraw_principal") {
+                await withdrawPrincipal(id, formValues);
+                setAlert({ open: true, title: "Success", message: "Principal withdrawal processed successfully." });
+            } else if (transactionMode === "withdraw_interest") {
+                await withdrawInterest(id, formValues, summary.pendingInterest);
+                setAlert({ open: true, title: "Success", message: "Interest withdrawal processed successfully." });
+            }
+
+            setTransactionMode(null);
+            await loadInvestor();
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message || "Unable to complete this transaction."
+            });
+        } finally {
+            setSubmittingTransaction(false);
+        }
+    };
 
     const ledger = useMemo(
         () => buildInvestorLedger({
@@ -289,7 +330,7 @@ const InvestorDetails = () => {
                         </Box>
                     </Stack>
 
-                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1.25} width={{ xs: "100%", md: "auto" }}>
+                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1.25} width={{ xs: "100%", md: "auto" }} flexWrap="wrap">
                         <Button
                             variant="outlined"
                             startIcon={<ArrowBackIcon />}
@@ -307,6 +348,32 @@ const InvestorDetails = () => {
                         >
                             Edit
                         </Button>
+                        <CommonButton
+                            variant="contained"
+                            startIcon={<AddIcon />}
+                            onClick={() => setTransactionMode("investment")}
+                            sx={{ minWidth: { xs: "100%", sm: 170 } }}
+                        >
+                            Add Investment
+                        </CommonButton>
+                        <CommonButton
+                            variant="outlined"
+                            startIcon={<RemoveCircleOutlineIcon />}
+                            onClick={() => setTransactionMode("withdraw_principal")}
+                            disabled={summary.availableBalance <= 0}
+                            sx={{ minWidth: { xs: "100%", sm: 170 } }}
+                        >
+                            Withdraw Principal
+                        </CommonButton>
+                        <CommonButton
+                            variant="outlined"
+                            startIcon={<CurrencyRupeeIcon />}
+                            onClick={() => setTransactionMode("withdraw_interest")}
+                            disabled={summary.pendingInterest <= 0}
+                            sx={{ minWidth: { xs: "100%", sm: 170 } }}
+                        >
+                            Withdraw Interest
+                        </CommonButton>
                     </Stack>
                 </Stack>
 
@@ -407,6 +474,15 @@ const InvestorDetails = () => {
                     </Paper>
                 )}
             </Stack>
+
+            <InvestorTransactionDialog
+                open={!!transactionMode}
+                mode={transactionMode}
+                limit={transactionMode === "withdraw_principal" ? summary.availableBalance : transactionMode === "withdraw_interest" ? summary.pendingInterest : undefined}
+                submitting={submittingTransaction}
+                onClose={() => (submittingTransaction ? null : setTransactionMode(null))}
+                onSave={handleSaveTransaction}
+            />
 
             <CommonAlert
                 open={alert.open}

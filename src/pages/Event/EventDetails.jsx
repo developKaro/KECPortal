@@ -28,12 +28,17 @@ import PaymentsIcon from "@mui/icons-material/Payments";
 import PersonAddAlt1Icon from "@mui/icons-material/PersonAddAlt1";
 import TrendingUpIcon from "@mui/icons-material/TrendingUp";
 import VisibilityIcon from "@mui/icons-material/Visibility";
+import CurrencyRupeeIcon from "@mui/icons-material/CurrencyRupee";
+import PercentIcon from "@mui/icons-material/Percent";
 
 import CommonAlert from "../../components/CommonAlert/CommonAlert";
 import CommonButton from "../../components/CommonButton/CommonButton";
 import Loader from "../../components/Loader/Loader";
 import SummaryCard from "../../components/SummaryCard/SummaryCard";
 import PaymentFormDialog from "../../components/PaymentFormDialog/PaymentFormDialog";
+import AssignInvestorDialog from "../../components/AssignInvestorDialog/AssignInvestorDialog";
+import ReturnPrincipalDialog from "../../components/ReturnPrincipalDialog/ReturnPrincipalDialog";
+import RecordInterestDialog from "../../components/RecordInterestDialog/RecordInterestDialog";
 import { deleteEvent, getEventById } from "../../services/eventService";
 import {
     getEventVendors,
@@ -46,6 +51,15 @@ import {
     deletePayment,
     getVendorsLookup
 } from "../../services/paymentService";
+import {
+    getEventInvestorAssignments,
+    getInvestorsLookup,
+    assignInvestorToEvent,
+    updateEventInvestorAssignment,
+    removeEventInvestorAssignment,
+    returnPrincipal,
+    recordInterest
+} from "../../services/investorService";
 import { generatePaymentCode } from "../../utils/paymentCode";
 import { formatCurrency, formatDate } from "../../utils/format";
 
@@ -147,6 +161,8 @@ const EventDetails = () => {
     const [eventVendors, setEventVendors] = useState([]);
     const [payments, setPayments] = useState([]);
     const [vendorsLookup, setVendorsLookup] = useState([]);
+    const [investorAssignments, setInvestorAssignments] = useState([]);
+    const [investorsLookup, setInvestorsLookup] = useState([]);
     const [tabValue, setTabValue] = useState(location.state?.activeTab || 0);
     const [alert, setAlert] = useState({
         open: Boolean(location.state?.successMessage),
@@ -161,22 +177,34 @@ const EventDetails = () => {
     const [activePaymentId, setActivePaymentId] = useState(null);
     const [submittingPayment, setSubmittingPayment] = useState(false);
 
+    // Investor dialog state
+    const [assignDialogOpen, setAssignDialogOpen] = useState(false);
+    const [assignDialogMode, setAssignDialogMode] = useState("assign");
+    const [activeAssignment, setActiveAssignment] = useState(null);
+    const [returnPrincipalTarget, setReturnPrincipalTarget] = useState(null);
+    const [recordInterestTarget, setRecordInterestTarget] = useState(null);
+    const [submittingInvestor, setSubmittingInvestor] = useState(false);
+
     useEffect(() => {
         const loadEvent = async () => {
             try {
                 setLoading(true);
 
-                const [eventData, vendors, eventPayments, vendorOptions] = await Promise.all([
+                const [eventData, vendors, eventPayments, vendorOptions, assignments, investorOptions] = await Promise.all([
                     getEventById(id),
                     getEventVendors(id),
                     getEventPayments(id),
-                    getVendorsLookup()
+                    getVendorsLookup(),
+                    getEventInvestorAssignments(id),
+                    getInvestorsLookup()
                 ]);
 
                 setEvent(eventData);
                 setEventVendors(vendors || []);
                 setPayments(eventPayments || []);
                 setVendorsLookup(vendorOptions || []);
+                setInvestorAssignments(assignments || []);
+                setInvestorsLookup(investorOptions || []);
             } catch (error) {
                 setAlert({
                     open: true,
@@ -201,6 +229,25 @@ const EventDetails = () => {
                 open: true,
                 title: "Error",
                 message: error.message || "Unable to refresh payments."
+            });
+        }
+    }, [id]);
+
+    // Reusable refetch, called after any investor assignment change.
+    // Also refreshes the investor lookup, since balances shift too.
+    const refreshInvestorAssignments = useCallback(async () => {
+        try {
+            const [assignments, investorOptions] = await Promise.all([
+                getEventInvestorAssignments(id),
+                getInvestorsLookup()
+            ]);
+            setInvestorAssignments(assignments || []);
+            setInvestorsLookup(investorOptions || []);
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message || "Unable to refresh investors."
             });
         }
     }, [id]);
@@ -234,6 +281,119 @@ const EventDetails = () => {
                 title: "Error",
                 message: error.message || "Unable to delete the event."
             });
+        }
+    };
+
+    // ---- Investor assignment handlers ----
+
+    const openAssignDialog = () => {
+        setAssignDialogMode("assign");
+        setActiveAssignment(null);
+        setAssignDialogOpen(true);
+    };
+
+    const openEditAssignmentDialog = (row) => {
+        setAssignDialogMode("edit");
+        setActiveAssignment({
+            id: row.id,
+            investor_id: row.investor_id,
+            investment_amount: row.investment_amount,
+            interest_rate: row.interest_rate,
+            repayment_due_date: row.repayment_due_date || "",
+            remarks: row.remarks || "",
+            settlement_status: row.settlement_status
+        });
+        setAssignDialogOpen(true);
+    };
+
+    const closeAssignDialog = () => {
+        if (submittingInvestor) return;
+        setAssignDialogOpen(false);
+    };
+
+    const handleSaveAssignment = async (formValues) => {
+        if (submittingInvestor) return; // Prevent duplicate submissions
+
+        try {
+            setSubmittingInvestor(true);
+
+            if (assignDialogMode === "edit") {
+                await updateEventInvestorAssignment(activeAssignment.id, formValues);
+                setAlert({ open: true, title: "Success", message: "Assignment updated successfully." });
+            } else {
+                await assignInvestorToEvent({ ...formValues, event_id: id });
+                setAlert({ open: true, title: "Success", message: "Investor assigned successfully." });
+            }
+
+            setAssignDialogOpen(false);
+            await refreshInvestorAssignments();
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message || "Unable to save this assignment."
+            });
+        } finally {
+            setSubmittingInvestor(false);
+        }
+    };
+
+    const handleRemoveAssignment = async (row) => {
+        if (!window.confirm(`Remove ${row.investor?.investor_name || "this investor"} from the event?`)) return;
+
+        try {
+            await removeEventInvestorAssignment(row);
+            setAlert({ open: true, title: "Success", message: "Investor removed from event." });
+            await refreshInvestorAssignments();
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message || "Unable to remove this investor."
+            });
+        }
+    };
+
+    const handleReturnPrincipal = async (amount) => {
+        if (submittingInvestor) return;
+
+        try {
+            setSubmittingInvestor(true);
+            await returnPrincipal(returnPrincipalTarget, amount);
+            setAlert({ open: true, title: "Success", message: "Principal returned successfully." });
+            setReturnPrincipalTarget(null);
+            await refreshInvestorAssignments();
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message || "Unable to return principal."
+            });
+        } finally {
+            setSubmittingInvestor(false);
+        }
+    };
+
+    const handleRecordInterest = async (formValues) => {
+        if (submittingInvestor) return;
+
+        try {
+            setSubmittingInvestor(true);
+            await recordInterest({
+                investor_id: recordInterestTarget.investor_id,
+                event_id: id,
+                ...formValues
+            });
+            setAlert({ open: true, title: "Success", message: "Interest recorded successfully." });
+            setRecordInterestTarget(null);
+        } catch (error) {
+            setAlert({
+                open: true,
+                title: "Error",
+                message: error.message || "Unable to record interest."
+            });
+        } finally {
+            setSubmittingInvestor(false);
         }
     };
 
@@ -583,13 +743,17 @@ const EventDetails = () => {
         }
     ];
 
+    // Columns verified against the real `event_investors` schema.
+    // `return_percentage` / `return_amount` do not exist as columns —
+    // replaced with real fields (interest_rate, repaid_amount,
+    // settlement_status) plus row-level actions.
     const investorColumns = [
         {
             field: "investor_name",
             headerName: "Investor",
             flex: 1,
             minWidth: 180,
-            valueGetter: (_, row) => row.investor_name || row.investors?.investor_name || "-"
+            valueGetter: (_, row) => row.investor?.investor_name || "-"
         },
         {
             field: "investment_amount",
@@ -598,19 +762,32 @@ const EventDetails = () => {
             valueFormatter: (value) => formatCurrency(value)
         },
         {
-            field: "return_percentage",
-            headerName: "Return %",
-            width: 130,
+            field: "interest_rate",
+            headerName: "Interest %",
+            width: 110,
             valueFormatter: (value) => (value === null || value === undefined ? "-" : `${value}%`)
         },
         {
-            field: "return_amount",
-            headerName: "Return amount",
-            width: 155,
+            field: "created_at",
+            headerName: "Assignment Date",
+            width: 150,
+            valueFormatter: (value) => formatDate(value?.split("T")[0])
+        },
+        {
+            field: "repaid_amount",
+            headerName: "Principal Returned",
+            width: 160,
             valueFormatter: (value) => formatCurrency(value)
         },
         {
-            field: "status",
+            field: "outstanding",
+            headerName: "Outstanding",
+            width: 140,
+            valueGetter: (_, row) => Math.max(Number(row.investment_amount || 0) - Number(row.repaid_amount || 0), 0),
+            valueFormatter: (value) => formatCurrency(value)
+        },
+        {
+            field: "settlement_status",
             headerName: "Status",
             width: 130,
             renderCell: (params) => (
@@ -619,6 +796,54 @@ const EventDetails = () => {
                     label={params.value || "Pending"}
                     color={getStatusColor(params.value)}
                 />
+            )
+        },
+        {
+            field: "actions",
+            headerName: "Actions",
+            width: 190,
+            sortable: false,
+            filterable: false,
+            renderCell: (params) => (
+                <Stack direction="row" spacing={0.5}>
+                    <Tooltip title="Edit Assignment">
+                        <IconButton
+                            size="small"
+                            color="warning"
+                            onClick={() => openEditAssignmentDialog(params.row)}
+                        >
+                            <EditIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                    <Tooltip title="Record Interest">
+                        <IconButton
+                            size="small"
+                            color="primary"
+                            onClick={() => setRecordInterestTarget(params.row)}
+                        >
+                            <PercentIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                    <Tooltip title="Return Principal">
+                        <IconButton
+                            size="small"
+                            color="success"
+                            onClick={() => setReturnPrincipalTarget(params.row)}
+                            disabled={Number(params.row.investment_amount || 0) <= Number(params.row.repaid_amount || 0)}
+                        >
+                            <CurrencyRupeeIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                    <Tooltip title="Remove">
+                        <IconButton
+                            size="small"
+                            color="error"
+                            onClick={() => handleRemoveAssignment(params.row)}
+                        >
+                            <DeleteIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                </Stack>
             )
         }
     ];
@@ -942,12 +1167,61 @@ const EventDetails = () => {
             )}
 
             {tabValue === 3 && (
-                <RelatedRecordsTab
-                    title="Event investors"
-                    description="Investor commitments and returns for this event will appear here."
-                    rows={event.event_investors}
-                    columns={investorColumns}
-                />
+                <Stack spacing={3}>
+                    <Box
+                        sx={{
+                            display: "grid",
+                            gridTemplateColumns: { xs: "1fr", sm: "repeat(3, minmax(0, 1fr))" },
+                            gap: 2
+                        }}
+                    >
+                        {[
+                            ["Total assigned", formatCurrency(investorAssignments.reduce((s, r) => s + Number(r.investment_amount || 0), 0))],
+                            ["Principal returned", formatCurrency(investorAssignments.reduce((s, r) => s + Number(r.repaid_amount || 0), 0))],
+                            ["Outstanding", formatCurrency(investorAssignments.reduce((s, r) => s + Math.max(Number(r.investment_amount || 0) - Number(r.repaid_amount || 0), 0), 0))]
+                        ].map(([label, value]) => (
+                            <Paper key={label} variant="outlined" sx={{ p: 2.5, borderRadius: 3 }}>
+                                <Typography variant="body2" color="text.secondary">{label}</Typography>
+                                <Typography variant="h6" fontWeight={800} sx={{ mt: 0.75 }}>{value}</Typography>
+                            </Paper>
+                        ))}
+                    </Box>
+
+                    <Paper sx={{ p: { xs: 2, sm: 3 }, borderRadius: 3 }}>
+                        <Stack
+                            direction={{ xs: "column", sm: "row" }}
+                            justifyContent="space-between"
+                            alignItems={{ xs: "flex-start", sm: "center" }}
+                            spacing={2}
+                            sx={{ mb: 3 }}
+                        >
+                            <Box>
+                                <Typography variant="h6" fontWeight={700}>Event investors</Typography>
+                                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                                    Investor commitments and returns for this event.
+                                </Typography>
+                            </Box>
+                            <CommonButton
+                                startIcon={<PersonAddAlt1Icon />}
+                                onClick={openAssignDialog}
+                                sx={{ minWidth: 160, ml: "auto", alignSelf: { xs: "flex-end", sm: "center" } }}
+                            >
+                                Assign Investor
+                            </CommonButton>
+                        </Stack>
+
+                        <DataGrid
+                            autoHeight
+                            rows={investorAssignments}
+                            columns={investorColumns}
+                            getRowId={(row) => row.id}
+                            disableRowSelectionOnClick
+                            pageSizeOptions={[10, 25, 50]}
+                            initialState={{ pagination: { paginationModel: { pageSize: 10 } } }}
+                            sx={{ borderRadius: 2, "& .MuiDataGrid-columnHeaders": { bgcolor: "#FFF8F6" } }}
+                        />
+                    </Paper>
+                </Stack>
             )}
             {tabValue === 4 && (
                 <RelatedRecordsTab
@@ -977,6 +1251,32 @@ const EventDetails = () => {
                 onChange={setActivePayment}
                 onClose={closePaymentDialog}
                 onSave={handleSavePayment}
+            />
+
+            <AssignInvestorDialog
+                open={assignDialogOpen}
+                mode={assignDialogMode}
+                assignment={activeAssignment}
+                investors={investorsLookup}
+                submitting={submittingInvestor}
+                onClose={closeAssignDialog}
+                onSave={handleSaveAssignment}
+            />
+
+            <ReturnPrincipalDialog
+                open={!!returnPrincipalTarget}
+                assignment={returnPrincipalTarget}
+                submitting={submittingInvestor}
+                onClose={() => (submittingInvestor ? null : setReturnPrincipalTarget(null))}
+                onSave={handleReturnPrincipal}
+            />
+
+            <RecordInterestDialog
+                open={!!recordInterestTarget}
+                assignment={recordInterestTarget}
+                submitting={submittingInvestor}
+                onClose={() => (submittingInvestor ? null : setRecordInterestTarget(null))}
+                onSave={handleRecordInterest}
             />
 
             <CommonAlert
