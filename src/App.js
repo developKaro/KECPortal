@@ -24,6 +24,7 @@ import PaymentsOverview from "./pages/Finance/PaymentsOverview";
 import ExpensesOverview from "./pages/Finance/ExpensesOverview";
 import EmployeeOverview from "./pages/Employee/EmployeeOverview";
 import SettingsOverview from "./pages/Settings/SettingsOverview";
+import PortalAccessGuard from "./components/Auth/PortalAccessGuard";
 
 function App() {
   return (
@@ -53,7 +54,7 @@ function App() {
           <Route path="/InvestorDetails/:id" element={<InvestorDetails />} />
           <Route path="Payment" element={<PaymentsOverview />} />
           <Route path="Expense" element={<ExpensesOverview />} />
-          <Route path="Employee" element={<EmployeeOverview />} />
+          <Route path="Employee" element={<PortalAccessGuard><EmployeeOverview /></PortalAccessGuard>} />
           <Route path="Settings" element={<SettingsOverview />} />
         </Route>
       </Routes>

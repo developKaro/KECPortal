@@ -252,15 +252,12 @@ const EventOperationsWorkspace = ({
             value: customer.id,
             label: `${customer.display_name} (${customer.customer_code})`
         }));
-        const userOptions = (workspace.userOptions || []).map((user) => ({
-            value: user.id,
-            label: `${user.full_name}${user.designation ? ` · ${user.designation}` : ""}`
+        const employeeOptions = (workspace.userOptions || []).map((employee) => ({
+            value: employee.id,
+            label: `${employee.full_name}${employee.designation ? ` · ${employee.designation}` : ""}`
         }));
-        const usersById = new Map((workspace.userOptions || []).map((user) => [user.id, user]));
-        const managerRows = (workspace.managers || []).map((manager) => ({
-            ...manager,
-            manager: usersById.get(manager.manager_id) || null
-        }));
+        const assignmentStatuses = ["Assigned", "Confirmed", "In Progress", "Completed", "Relieved", "Cancelled"];
+        const attendanceStatuses = ["Pending", "Present", "Absent", "Partial", "Completed", "Cancelled"];
 
         return (
             <Stack spacing={3}>
@@ -287,49 +284,70 @@ const EventOperationsWorkspace = ({
 
                 <EventRecordSection
                     title="Event Manager"
-                    description="Assign one active manager to own delivery of this event. Reassignment and completion remain in the manager history."
-                    rows={managerRows}
+                    description="Assign one active employee as manager and retain hours, attendance, performance, incentive, and settlement history."
+                    rows={workspace.managers}
                     error={workspace.errors.managers || workspace.errors.userOptions}
                     fields={[
-                        { name: "manager_id", label: "Manager", type: "select", options: userOptions, required: true },
+                        { name: "employee_id", label: "Manager", type: "select", options: employeeOptions, required: true },
+                        { name: "role", label: "Role", required: true },
                         { name: "assigned_date", label: "Assigned Date", type: "datetime-local" },
                         { name: "relieved_date", label: "Relieved Date", type: "datetime-local" },
-                        { name: "status", label: "Status", type: "select", options: ["Active", "Completed", "Reassigned", "Cancelled"], required: true },
-                        { name: "remarks", label: "Remarks", type: "multiline" }
+                        { name: "status", label: "Status", type: "select", options: assignmentStatuses, required: true },
+                        { name: "hours_worked", label: "Hours Worked", type: "number", inputProps: { min: 0, step: 0.5 } },
+                        { name: "attendance_status", label: "Attendance", type: "select", options: attendanceStatuses },
+                        { name: "performance_rating", label: "Performance Rating (1-5)", type: "number", inputProps: { min: 1, max: 5, step: 0.1 } },
+                        { name: "incentive_eligible", label: "Eligible for incentive", type: "boolean" },
+                        { name: "incentive_rate", label: "Incentive Rate (%)", type: "number", inputProps: { min: 0, max: 100, step: 0.01 } },
+                        { name: "incentive_amount", label: "Incentive Amount", type: "number", inputProps: { min: 0, step: 0.01 } },
+                        { name: "payment_amount", label: "Agreed Payment", type: "number", inputProps: { min: 0, step: 0.01 } },
+                        { name: "payment_status", label: "Payment Status", type: "select", options: ["Pending", "Partially Paid", "Paid", "Cancelled"] },
+                        { name: "notes", label: "Notes", type: "multiline" }
                     ]}
                     columns={[
-                        { field: "manager_name", headerName: "Manager", flex: 1, minWidth: 190, valueGetter: (value, row) => row.manager?.full_name || "-" },
-                        { field: "designation", headerName: "Designation", width: 160, valueGetter: (value, row) => row.manager?.designation || "-" },
+                        { field: "manager_name", headerName: "Manager", flex: 1, minWidth: 190, valueGetter: (value, row) => row.employee?.full_name || "-" },
+                        { field: "designation", headerName: "Designation", width: 160, valueGetter: (value, row) => row.employee?.designation || "-" },
                         { field: "assigned_date", headerName: "Assigned", width: 130, valueFormatter: (value) => formatDate(value) },
-                        { field: "status", headerName: "Status", width: 120 }
+                        { field: "status", headerName: "Status", width: 125 },
+                        { field: "hours_worked", headerName: "Hours", width: 90 },
+                        { field: "performance_rating", headerName: "Rating", width: 90, valueFormatter: (value) => value ? `${value}/5` : "-" },
+                        { field: "incentive_amount", headerName: "Incentive", width: 125, valueFormatter: (value) => formatCurrency(value) }
                     ]}
-                    defaults={{ manager_id: "", assigned_date: new Date().toISOString().slice(0, 16), relieved_date: "", status: "Active", remarks: "" }}
+                    defaults={{ employee_id: "", role: "Event Manager", assigned_date: new Date().toISOString().slice(0, 16), relieved_date: "", status: "Assigned", hours_worked: 0, attendance_status: "Pending", performance_rating: "", incentive_eligible: true, incentive_rate: 0, incentive_amount: 0, payment_amount: 0, payment_status: "Pending", notes: "" }}
                     addLabel="Assign Manager"
                     onSave={(values, id) => saveRecord("managers", values, id)}
                 />
 
                 <EventRecordSection
                     title="Supporting Staff"
-                    description="Assign supporting staff and track attendance and settlement status."
+                    description="Assign multiple employees and track each person's hours, attendance, performance, incentive eligibility, and settlement."
                     rows={workspace.staff}
-                    error={workspace.errors.staff}
+                    error={workspace.errors.staff || workspace.errors.userOptions}
                     fields={[
-                        { name: "staff_name", label: "Staff Name", required: true },
+                        { name: "employee_id", label: "Employee", type: "select", options: employeeOptions, required: true },
                         { name: "role", label: "Role", required: true },
                         { name: "assigned_date", label: "Assigned Date", type: "datetime-local" },
-                        { name: "attendance_status", label: "Attendance", type: "select", options: ["Assigned", "Present", "Absent", "Completed", "Cancelled"] },
-                        { name: "payment_amount", label: "Payment Amount", type: "number" },
-                        { name: "payment_status", label: "Payment Status", type: "select", options: ["Pending", "Partially Paid", "Paid"] },
-                        { name: "remarks", label: "Remarks", type: "multiline" }
+                        { name: "relieved_date", label: "Relieved Date", type: "datetime-local" },
+                        { name: "status", label: "Status", type: "select", options: assignmentStatuses, required: true },
+                        { name: "hours_worked", label: "Hours Worked", type: "number", inputProps: { min: 0, step: 0.5 } },
+                        { name: "attendance_status", label: "Attendance", type: "select", options: attendanceStatuses },
+                        { name: "performance_rating", label: "Performance Rating (1-5)", type: "number", inputProps: { min: 1, max: 5, step: 0.1 } },
+                        { name: "incentive_eligible", label: "Eligible for incentive", type: "boolean" },
+                        { name: "incentive_rate", label: "Incentive Rate (%)", type: "number", inputProps: { min: 0, max: 100, step: 0.01 } },
+                        { name: "incentive_amount", label: "Incentive Amount", type: "number", inputProps: { min: 0, step: 0.01 } },
+                        { name: "payment_amount", label: "Agreed Payment", type: "number", inputProps: { min: 0, step: 0.01 } },
+                        { name: "payment_status", label: "Payment Status", type: "select", options: ["Pending", "Partially Paid", "Paid", "Cancelled"] },
+                        { name: "notes", label: "Notes", type: "multiline" }
                     ]}
                     columns={[
-                        { field: "staff_name", headerName: "Staff", flex: 1, minWidth: 170 },
+                        { field: "staff_name", headerName: "Staff", flex: 1, minWidth: 180, valueGetter: (value, row) => row.employee?.full_name || "-" },
                         { field: "role", headerName: "Role", width: 150 },
                         { field: "attendance_status", headerName: "Attendance", width: 130 },
+                        { field: "hours_worked", headerName: "Hours", width: 90 },
+                        { field: "performance_rating", headerName: "Rating", width: 90, valueFormatter: (value) => value ? `${value}/5` : "-" },
                         { field: "payment_amount", headerName: "Amount", width: 130, valueFormatter: (value) => formatCurrency(value) },
                         { field: "payment_status", headerName: "Payment", width: 130 }
                     ]}
-                    defaults={{ assigned_date: new Date().toISOString().slice(0, 16), attendance_status: "Assigned", payment_amount: 0, payment_status: "Pending" }}
+                    defaults={{ employee_id: "", role: "Supporting Staff", assigned_date: new Date().toISOString().slice(0, 16), relieved_date: "", status: "Assigned", hours_worked: 0, attendance_status: "Pending", performance_rating: "", incentive_eligible: true, incentive_rate: 0, incentive_amount: 0, payment_amount: 0, payment_status: "Pending", notes: "" }}
                     addLabel="Assign Staff"
                     onSave={(values, id) => saveRecord("staff", values, id)}
                 />

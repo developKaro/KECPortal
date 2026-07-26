@@ -2,6 +2,10 @@ import { supabase } from "./supabase";
 import { syncEventConfirmationStatus, updateEventStatus } from "./eventService";
 
 const today = () => new Date().toISOString().split("T")[0];
+const EMPLOYEE_ACCESS_NOTICE = "Sign in with an authorised employee account to view or manage event staffing.";
+const employeeAccessError = (message = "") => /permission denied for table (employees|employee_event_assignments)|row-level security.*employee/i.test(message)
+    ? EMPLOYEE_ACCESS_NOTICE
+    : message;
 
 const uniqueCode = (prefix) => {
     const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
@@ -46,14 +50,14 @@ const RESOURCE_CONFIG = {
         defaults: { note_type: "General", is_private: false }
     },
     staff: {
-        table: "event_staff",
-        fields: ["staff_name", "role", "assigned_date", "attendance_status", "payment_amount", "payment_status", "remarks"],
-        defaults: { attendance_status: "Assigned", payment_amount: 0, payment_status: "Pending" }
+        table: "employee_event_assignments",
+        fields: ["employee_id", "role", "assigned_date", "relieved_date", "status", "hours_worked", "attendance_status", "performance_rating", "incentive_eligible", "incentive_rate", "incentive_amount", "payment_amount", "payment_status", "notes"],
+        defaults: { assignment_type: "Staff", status: "Assigned", attendance_status: "Pending", hours_worked: 0, performance_rating: null, incentive_eligible: true, incentive_rate: 0, incentive_amount: 0, payment_amount: 0, payment_status: "Pending" }
     },
     managers: {
-        table: "event_managers",
-        fields: ["manager_id", "assigned_date", "relieved_date", "status", "remarks"],
-        defaults: { status: "Active" }
+        table: "employee_event_assignments",
+        fields: ["employee_id", "role", "assigned_date", "relieved_date", "status", "hours_worked", "attendance_status", "performance_rating", "incentive_eligible", "incentive_rate", "incentive_amount", "payment_amount", "payment_status", "notes"],
+        defaults: { assignment_type: "Manager", role: "Event Manager", status: "Assigned", attendance_status: "Pending", hours_worked: 0, performance_rating: null, incentive_eligible: true, incentive_rate: 0, incentive_amount: 0, payment_amount: 0, payment_status: "Pending" }
     },
     feedback: {
         table: "event_feedback",
@@ -75,6 +79,10 @@ const numberFields = new Set([
     "unit_price",
     "version_no",
     "payment_amount",
+    "hours_worked",
+    "performance_rating",
+    "incentive_rate",
+    "incentive_amount",
     "overall_rating",
     "service_rating",
     "professionalism_rating",
@@ -88,8 +96,9 @@ const nullableFields = new Set([
     "implementation_date",
     "change_request_id",
     "customer_id",
-    "manager_id",
+    "employee_id",
     "relieved_date",
+    "performance_rating",
     "file_url",
     "mime_type"
 ]);
@@ -114,7 +123,22 @@ const loadResource = async (table, eventId, select = "*", order = "created_at") 
         .eq("event_id", eventId)
         .order(order, { ascending: false });
 
-    return { data: data || [], error: error?.message || null };
+    return { data: data || [], error: error ? employeeAccessError(error.message) : null };
+};
+
+const loadEmployeeAssignments = async (eventId, assignmentType) => {
+    const { data, error } = await supabase
+        .from("employee_event_assignments")
+        .select(`
+            *,
+            employee:employee_id(id, employee_code, full_name, designation, department, status)
+        `)
+        .eq("event_id", eventId)
+        .eq("assignment_type", assignmentType)
+        .is("deleted_at", null)
+        .order("assigned_date", { ascending: false });
+
+    return { data: data || [], error: error ? employeeAccessError(error.message) : null };
 };
 
 export const getEventWorkspace = async (eventId) => {
@@ -132,8 +156,8 @@ export const getEventWorkspace = async (eventId) => {
         services: loadResource("event_additional_services", eventId, "*", "requested_date"),
         documents: loadResource("event_documents", eventId),
         notes: loadResource("event_notes", eventId),
-        staff: loadResource("event_staff", eventId),
-        managers: loadResource("event_managers", eventId),
+        staff: loadEmployeeAssignments(eventId, "Staff"),
+        managers: loadEmployeeAssignments(eventId, "Manager"),
         feedback: loadResource("event_feedback", eventId, "*, customer:customer_id(id,display_name)", "submitted_at"),
         customers: loadResource("event_customers", eventId, "*, customer:customer_id(id,customer_code,display_name,phone,email)"),
         statusHistory: loadResource("event_status_history", eventId, "*", "changed_at"),
@@ -154,19 +178,19 @@ export const getEventWorkspace = async (eventId) => {
     const [
         { data: customers, error: customerError },
         { data: categories, error: categoryError },
-        { data: users, error: userError }
+        { data: employees, error: employeeError }
     ] = await Promise.all([
         supabase.from("customers").select("id,customer_code,display_name").eq("is_active", true).order("display_name"),
         supabase.from("expense_categories").select("id,category_name,category_type").eq("is_active", true).order("category_name"),
-        supabase.from("users").select("id,employee_code,full_name,designation,department,status").eq("status", "Active").order("full_name")
+        supabase.from("employees").select("id,employee_code,full_name,designation,department,status").eq("status", "Active").eq("is_active", true).is("deleted_at", null).order("full_name")
     ]);
 
     workspace.customerOptions = customers || [];
     workspace.expenseCategories = categories || [];
-    workspace.userOptions = users || [];
+    workspace.userOptions = employees || [];
     if (customerError) workspace.errors.customerOptions = customerError.message;
     if (categoryError) workspace.errors.expenseCategories = categoryError.message;
-    if (userError) workspace.errors.userOptions = userError.message;
+    if (employeeError) workspace.errors.userOptions = employeeAccessError(employeeError.message);
 
     return workspace;
 };
@@ -223,12 +247,14 @@ export const saveEventWorkspaceRecord = async ({ resource, eventId, id, values }
             });
     }
 
-    if (resource === "managers" && payload.status === "Active") {
+    if (resource === "managers" && ["Assigned", "Confirmed", "In Progress"].includes(payload.status)) {
         let activeManagerQuery = supabase
-            .from("event_managers")
+            .from("employee_event_assignments")
             .select("id")
             .eq("event_id", eventId)
-            .eq("status", "Active")
+            .eq("assignment_type", "Manager")
+            .in("status", ["Assigned", "Confirmed", "In Progress"])
+            .is("deleted_at", null)
             .limit(1);
         if (id) activeManagerQuery = activeManagerQuery.neq("id", id);
         const { data: activeManagers, error: managerError } = await activeManagerQuery;
@@ -236,6 +262,16 @@ export const saveEventWorkspaceRecord = async ({ resource, eventId, id, values }
         if (activeManagers?.length) {
             throw new Error("This event already has an active Event Manager. Complete or reassign the current manager first.");
         }
+    }
+
+    if (["staff", "managers"].includes(resource)) {
+        if (!payload.employee_id) throw new Error("Select an employee before saving the assignment.");
+        if (payload.performance_rating !== null && payload.performance_rating !== undefined
+            && (payload.performance_rating < 1 || payload.performance_rating > 5)) {
+            throw new Error("Performance rating must be between 1 and 5.");
+        }
+        payload.assignment_type = resource === "managers" ? "Manager" : "Staff";
+        payload.role = payload.role || (resource === "managers" ? "Event Manager" : "Supporting Staff");
     }
 
     let query = supabase.from(config.table);
