@@ -152,7 +152,7 @@ export const assignVendorToEvent = async (assignment) => {
         agreed_amount: agreedAmount,
         advance_paid: advancePaid,
         final_amount: finalAmount,
-        pending_amount: pendingAmount,
+        //pending_amount: pendingAmount,
         payment_status: pendingAmount === 0
             ? "Paid"
             : "Pending",

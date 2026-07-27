@@ -242,7 +242,7 @@ const EmployeeFormDialog = ({
                         value={form.employment_type}
                         onChange={updateField("employment_type")}
                     >
-                        {["Full Time", "Part Time", "Contract", "Freelance", "Intern"].map((option) => (
+                        {["Permanent", "Part Time", "Contract", "Freelance", "Intern"].map((option) => (
                             <MenuItem key={option} value={option}>{option}</MenuItem>
                         ))}
                     </TextField>

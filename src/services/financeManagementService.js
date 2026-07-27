@@ -168,7 +168,7 @@ const normalizeExpense = (values) => {
         description: String(values.description).trim(),
         amount: baseAmount,
         tax_amount: taxAmount,
-        total_amount: totalAmount,
+        //total_amount: totalAmount,
         payment_mode: values.payment_mode || null,
         payment_status: paymentStatus,
         paid_amount: paidAmount,
